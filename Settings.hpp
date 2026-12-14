@@ -7,18 +7,18 @@
 
 namespace mm {
 
-// ---------- Список функций ----------
+// ---------- Полный список функций ----------
 enum class F : int {
-    Noclip, Jump,                         // Player (читы)
-    Safe, AutoSafe,                       // Player (защита)
+    Noclip, Jump,                         // Player
+    Safe, AutoSafe,                       // Protection
     Hitboxes, NoDeath,                    // Level
-    TpsBypass,                            // Level (TPS Bypass — ввод текста)
+    TpsBypass,                            // Level (TPS Bypass — ввод с клавиатуры)
     Overlay, ShowFPS, HidePlayer, HideAttempts, NoShake, NoMirror,
     RainbowIcon, RainbowBG, UnlockAll,    // Visuals
     Glow,                                 // Themes: белое свечение в меню
     LiquidGlass,                          // Themes: стекло Loon Client
     BgBlur,                               // Themes: размытие экрана позади меню
-    CustomWallpaper,                      // Themes: свои обои (Image / GIF) на весь фон меню
+    CustomWallpaper,                      // Themes: свои обои (Image / GIF)
     BtnHideInGame,                        // Client: скрывать кнопку L во время игры
     BtnShowInPause,                       // Client: показывать кнопку L в паузе
     OvPercent, OvCPS, OvTps, OvAttempts, OvStatus, OvBg, // Под-настройки Overlay
@@ -136,17 +136,15 @@ struct State {
     int pressAnimType = 1;
     float pressAnimPower = 0.88f;
 
-    // Импортированные обои / GIF-анимация фона меню
-    int gifQuality = 1;          // 0 = 360p (Fast), 1 = 640p (Balanced), 2 = 1080p (Original HD)
-    float gifOpacity = 0.65f;    // Прозрачность обоев/гифки в меню (0.15 .. 1.0)
-    std::string customBgPath;    // Путь к выбранному пользователем .png / .jpg / .gif файлу
+    int gifQuality = 1;          // 0 = 360p, 1 = 640p, 2 = 1080p
+    float gifOpacity = 0.65f;
+    std::string customBgPath;
 
     int editSlot = 0;
     float customH[3] = {0.62f, 0.64f, 0.64f};
     float customS[3] = {0.48f, 0.35f, 0.32f};
     float customV[3] = {1.00f, 0.13f, 0.20f};
 
-    // Плавающая кнопка L
     float btnX = -1.f;
     float btnY = -1.f;
     float btnOpacity = 0.92f;
@@ -154,7 +152,6 @@ struct State {
     float btnRadius = 10.0f;
     bool menuOpen = false;
 
-    // Настройки Overlay
     int ovCorner = 0;
     float ovScale = 0.85f;
     float ovOpacity = 0.85f;
@@ -294,7 +291,6 @@ inline void load() {
     }
 }
 
-// ---------- Логика читов и применения ----------
 inline float speed() { return SPEEDS[state().speedIdx]; }
 
 inline bool cheating() {

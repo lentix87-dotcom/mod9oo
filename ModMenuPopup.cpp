@@ -106,7 +106,6 @@ void drawLoonGlass(CCDrawNode* n, CCPoint o, CCSize s, float r, ccColor3B col, f
                    ccColor3B borderCol = {255, 255, 255}, float borderAlpha = 0.12f) {
     bool glassOn = mm::on(mm::F::LiquidGlass);
     float glassK = glassOn ? mm::state().glassAlpha : 0.98f;
-    // Если включены свои обои/GIF, делаем карточки чуть прозрачнее, чтобы обои красиво просвечивали!
     if (mm::on(mm::F::CustomWallpaper) && !mm::state().customBgPath.empty()) {
         glassK *= 0.88f;
     }
@@ -121,14 +120,13 @@ void drawLoonGlass(CCDrawNode* n, CCPoint o, CCSize s, float r, ccColor3B col, f
     }
 }
 
-// ----- Встроенный лёгкий декодер GIF89a (без внешних библиотек, с поддержкой даунскейла 360p/640p/1080p) -----
 bool decodeGifFile(std::string const& path, int qualityMode,
                    std::vector<Ref<CCTexture2D>>& outFrames,
                    std::vector<float>& outDelays) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) return false;
     auto fsize = file.tellg();
-    if (fsize < 14 || fsize > 45 * 1024 * 1024) return false; // Защита от слишком огромных файлов
+    if (fsize < 14 || fsize > 45 * 1024 * 1024) return false;
     file.seekg(0, std::ios::beg);
     std::vector<uint8_t> d(static_cast<size_t>(fsize));
     if (!file.read(reinterpret_cast<char*>(d.data()), fsize)) return false;
@@ -149,7 +147,6 @@ bool decodeGifFile(std::string const& path, int qualityMode,
         pos += gctSize * 3;
     }
 
-    // Определяем целевое разрешение под выбранное качество (360p / 640p / 1080p) для отсутствия лагов
     int maxTargetW = (qualityMode == 0) ? 360 : (qualityMode == 1 ? 640 : 1080);
     int downScale = std::max(1, canvasW / maxTargetW);
     int outW = std::max(1, canvasW / downScale);
@@ -163,12 +160,12 @@ bool decodeGifFile(std::string const& path, int qualityMode,
 
     while (pos < d.size()) {
         uint8_t block = d[pos++];
-        if (block == 0x3B) break; // Конец GIF
+        if (block == 0x3B) break;
 
-        if (block == 0x21) { // Extension
+        if (block == 0x21) {
             if (pos >= d.size()) break;
             uint8_t extLabel = d[pos++];
-            if (extLabel == 0xF9 && pos + 6 <= d.size()) { // Graphic Control Extension
+            if (extLabel == 0xF9 && pos + 6 <= d.size()) {
                 uint8_t blkSize = d[pos++];
                 if (blkSize >= 4) {
                     uint8_t gcePacked = d[pos];
@@ -187,7 +184,7 @@ bool decodeGifFile(std::string const& path, int qualityMode,
                 }
             }
         }
-        else if (block == 0x2C) { // Image Descriptor (Кадр)
+        else if (block == 0x2C) {
             if (pos + 9 > d.size()) break;
             int left = d[pos] | (d[pos + 1] << 8);
             int top  = d[pos + 2] | (d[pos + 3] << 8);
@@ -219,7 +216,6 @@ bool decodeGifFile(std::string const& path, int qualityMode,
                 pos += subLen;
             }
 
-            // Быстрая распаковка LZW
             int clearCode = 1 << minCodeSize;
             int eoiCode = clearCode + 1;
             int availCode = clearCode + 2;
@@ -304,7 +300,6 @@ bool decodeGifFile(std::string const& path, int qualityMode,
                 oldCode = inCode;
             }
 
-            // Даунскейл кадра под выбранное качество (360p/640p/1080p) и загрузка в текстуру GPU
             for (int y = 0; y < outH; y++) {
                 int srcY = std::min(canvasH - 1, y * downScale);
                 for (int x = 0; x < outW; x++) {
@@ -325,7 +320,6 @@ bool decodeGifFile(std::string const& path, int qualityMode,
             }
             tex->release();
 
-            // Ограничиваем максимум 48 кадров в RAM для стабильности на мобильных устройствах
             if (outFrames.size() >= 48) break;
         } else {
             break;
@@ -417,7 +411,6 @@ void ModMenuPopup::updateScreenBlurOpacity() {
     }
 }
 
-// ----- Полное заполнение обоев/GIF ровно по форме окна меню со скруглёнными углами! -----
 void ModMenuPopup::updateWallpaperClipMask() {
     if (!m_wallpaperStencil) return;
     m_wallpaperStencil->clear();
@@ -433,7 +426,6 @@ void ModMenuPopup::fitWallpaperSprite(CCTexture2D* tex) {
     m_wallpaperSprite->setTextureRect(CCRect(0.f, 0.f, ts.width, ts.height));
     m_wallpaperSprite->setPosition({WIN_W * 0.5f, WIN_H * 0.5f});
 
-    // Режим Aspect-Fill (Cover): заполняет 100% ширины и высоты меню без чёрных полос!
     float scaleX = WIN_W / std::max(1.f, ts.width);
     float scaleY = WIN_H / std::max(1.f, ts.height);
     float coverScale = std::max(scaleX, scaleY);
@@ -450,12 +442,17 @@ void ModMenuPopup::reloadCustomWallpaper() {
     m_loadedBgPath = path;
     m_loadedGifQuality = mm::state().gifQuality;
 
-    if (path.empty() || !std::filesystem::exists(path)) {
+    if (path.empty()) {
         if (m_wallpaperClip) m_wallpaperClip->setVisible(false);
         return;
     }
+    std::ifstream checkFile(path, std::ios::binary);
+    if (!checkFile.good()) {
+        if (m_wallpaperClip) m_wallpaperClip->setVisible(false);
+        return;
+    }
+    checkFile.close();
 
-    // 1. Пробуем декодировать как анимированный .GIF
     if (decodeGifFile(path, m_loadedGifQuality, m_gifFrames, m_gifDelays)) {
         if (m_wallpaperSprite && !m_gifFrames.empty()) {
             this->fitWallpaperSprite(m_gifFrames[0]);
@@ -463,7 +460,6 @@ void ModMenuPopup::reloadCustomWallpaper() {
         return;
     }
 
-    // 2. Иначе загружаем как обычное изображение (.png / .jpg / .webp)
     CCTextureCache::sharedTextureCache()->removeTextureForKey(path.c_str());
     if (auto tex = CCTextureCache::sharedTextureCache()->addImage(path.c_str(), false)) {
         m_gifFrames.push_back(tex);
@@ -495,7 +491,6 @@ void ModMenuPopup::updateCustomWallpaper(float dt) {
     m_wallpaperClip->setVisible(true);
     m_wallpaperSprite->setOpacity(static_cast<GLubyte>(255.f * std::clamp(mm::state().gifOpacity, 0.15f, 1.f)));
 
-    // Если это GIF с несколькими кадрами — переключаем кадры по их таймингу
     if (m_gifFrames.size() > 1) {
         float realDt = std::clamp(dt / std::max(mm::speed(), 0.25f), 0.002f, 0.05f);
         m_gifTimer += realDt;
@@ -538,7 +533,6 @@ bool ModMenuPopup::init() {
     m_bgNode = CCDrawNode::create();
     m_mainLayer->addChild(m_bgNode, -10);
 
-    // Скруглённый контейнер CCClippingNode для пользовательских обоев и GIF на 100% площади меню!
     m_wallpaperStencil = CCDrawNode::create();
     m_wallpaperClip = CCClippingNode::create(m_wallpaperStencil);
     m_wallpaperClip->setAlphaThreshold(0.05f);
@@ -556,7 +550,6 @@ bool ModMenuPopup::init() {
     m_particleNode = CCDrawNode::create();
     m_mainLayer->addChild(m_particleNode, -5);
 
-    // ----- Верхняя шапка Loon Client -----
     auto logoL = CCLabelBMFont::create("L", "bigFont.fnt");
     logoL->setScale(0.46f);
     logoL->setPosition({24.f, WIN_H - 21.f});
@@ -568,7 +561,6 @@ bool ModMenuPopup::init() {
     brandLbl->setPosition({38.f, WIN_H - 21.f});
     m_mainLayer->addChild(brandLbl, 5);
 
-    // Основная иконка игрока из гаража GD + Ник игрока
     {
         auto gm = GameManager::get();
         std::string playerName = (gm && !gm->m_playerName.empty()) ? std::string(gm->m_playerName) : "Player";
@@ -602,7 +594,6 @@ bool ModMenuPopup::init() {
         m_buttonMenu->addChild(qBtn, 15);
     }
 
-    // Кнопка закрытия "X" справа вверху
     {
         auto cNode = CCNode::create();
         cNode->setContentSize({24.f, 24.f});
@@ -617,7 +608,6 @@ bool ModMenuPopup::init() {
         m_buttonMenu->addChild(cBtn, 15);
     }
 
-    // ----- НИЖНЯЯ ДОК-ПАНЕЛЬ ВКЛАДОК -----
     m_tabSlider = CCDrawNode::create();
     m_tabSlider->setPosition({tabX(0), DOCK_Y});
     m_mainLayer->addChild(m_tabSlider, 4);
@@ -692,10 +682,8 @@ void ModMenuPopup::initParticles() {
 }
 
 void ModMenuPopup::update(float dt) {
-    // 1. Обновляем импортированные обои / GIF
     this->updateCustomWallpaper(dt);
 
-    // 2. Обновляем партиклы меню
     m_particleNode->clear();
     int pType = mm::state().particleType;
     if (pType <= 0) return;
@@ -1054,6 +1042,7 @@ void ModMenuPopup::rebuildContent(bool animateTransition) {
     float topY = WIN_H - 45.f;
 
     if (m_currentTab == 0) {
+        // PLAYER
         this->drawSectionBox(m_contentHost, col0X, topY, boxW, 2, "Movement");
         this->addModuleRow(col0X, topY - 22.f, boxW, mm::F::Noclip, false, true);
         this->addModuleRow(col0X, topY - 48.f, boxW, mm::F::Jump, false, false);
@@ -1087,6 +1076,7 @@ void ModMenuPopup::rebuildContent(bool animateTransition) {
         }
     }
     else if (m_currentTab == 1) {
+        // LEVEL
         this->drawSectionBox(m_contentHost, col0X, topY, boxW, 3, "Level & Bypass");
         this->addModuleRow(col0X, topY - 22.f, boxW, mm::F::TpsBypass, false, true);
         this->addModuleRow(col0X, topY - 48.f, boxW, mm::F::Hitboxes, false, true);
@@ -1114,6 +1104,7 @@ void ModMenuPopup::rebuildContent(bool animateTransition) {
         m_contentHost->addChild(input, 15);
     }
     else if (m_currentTab == 2) {
+        // VISUALS
         this->drawSectionBox(m_contentHost, col0X, topY, boxW, 4, "Interface");
         this->addModuleRow(col0X, topY - 22.f, boxW, mm::F::Overlay, true, true);
         this->addModuleRow(col0X, topY - 48.f, boxW, mm::F::ShowFPS, false, true);
@@ -1128,16 +1119,15 @@ void ModMenuPopup::rebuildContent(bool animateTransition) {
         this->addModuleRow(col1X, topY - 126.f, boxW, mm::F::RainbowBG, false, false);
     }
     else if (m_currentTab == 3) {
-        // THEMES: Loon Glass + Screen Blur + Импорт своих обоев/GIF!
+        // THEMES
         this->drawSectionBox(m_contentHost, col0X, topY, boxW, 2, "Loon Surface");
         this->addModuleRow(col0X, topY - 22.f, boxW, mm::F::LiquidGlass, true, true);
         this->addModuleRow(col0X, topY - 48.f, boxW, mm::F::BgBlur, true, false);
 
         this->drawSectionBox(m_contentHost, col1X, topY, boxW, 2, "Wallpaper & Bloom");
         this->addModuleRow(col1X, topY - 22.f, boxW, mm::F::Glow, true, true);
-        this->addModuleRow(col1X, topY - 48.f, boxW, mm::F::CustomWallpaper, true, false); // "..." открывает импорт своих фото и GIF!
+        this->addModuleRow(col1X, topY - 48.f, boxW, mm::F::CustomWallpaper, true, false);
 
-        // Кнопки выбора тем с ОТКЛЮЧЁННЫМ раздуванием (m_scaleMultiplier = 1.0f), чтобы никогда не налезали друг на друга!
         for (int i = 0; i < 8; i++) {
             int col = i % 2;
             int row = i / 2;
@@ -1166,7 +1156,7 @@ void ModMenuPopup::rebuildContent(bool animateTransition) {
             node->addChild(lbl);
 
             auto btn = CCMenuItemSpriteExtra::create(node, this, menu_selector(ModMenuPopup::onThemeSelect));
-            btn->m_scaleMultiplier = 1.0f; // НЕ увеличивается и НЕ вылезает за соседние кнопки!
+            btn->m_scaleMultiplier = 1.0f;
             btn->setTag(i);
             btn->setPosition({x + cardW * 0.5f, y + cardH * 0.5f});
             m_mainCardsMenu->addChild(btn);
@@ -1253,7 +1243,6 @@ void ModMenuPopup::rebuildContent(bool animateTransition) {
     this->rebuildSubPopup(false);
 }
 
-// ----- Всплывающее окно "..." -----
 void ModMenuPopup::rebuildSubPopup(bool animateOpen) {
     m_subPopupHost->removeAllChildren();
     if (m_mainCardsMenu) {
@@ -1291,14 +1280,12 @@ void ModMenuPopup::rebuildSubPopup(bool animateOpen) {
     subMenu->addChild(backBtn);
 
     if (m_activeSubFeature == mm::F::CustomWallpaper) {
-        // Меню импорта своих изображений (.png / .jpg) и своих GIF (.gif) на весь фон меню!
         auto hdr = CCLabelBMFont::create("Custom Wallpaper & GIF Importer", "chatFont.fnt");
         hdr->setScale(0.75f);
         hdr->setColor(acc);
         hdr->setPosition({WIN_W * 0.5f + 20.f, WIN_H - 58.f});
         m_subPopupHost->addChild(hdr, 2);
 
-        // Кнопка "Import Image / GIF"
         {
             auto impNode = CCNode::create();
             impNode->setContentSize({185.f, 28.f});
@@ -1316,7 +1303,6 @@ void ModMenuPopup::rebuildSubPopup(bool animateOpen) {
             subMenu->addChild(impBtn);
         }
 
-        // Кнопка "Clear Wallpaper"
         {
             auto clrNode = CCNode::create();
             clrNode->setContentSize({165.f, 28.f});
@@ -1335,7 +1321,6 @@ void ModMenuPopup::rebuildSubPopup(bool animateOpen) {
             subMenu->addChild(clrBtn);
         }
 
-        // Выбор качества GIF (360p / 640p / 1080p) для отсутствия лагов
         auto qTitle = CCLabelBMFont::create("GIF Decode Quality (Optimization):", "chatFont.fnt");
         qTitle->setScale(0.64f);
         qTitle->setAnchorPoint({0.f, 0.5f});
@@ -1428,7 +1413,6 @@ void ModMenuPopup::rebuildSubPopup(bool animateOpen) {
         }
     }
     else if (m_activeSubFeature == mm::F::LiquidGlass || m_activeSubFeature == mm::F::BgBlur) {
-        // Настройки Loon Glass / Screen Blur / Menu Corners (БЕЗ палитры, чтобы случайно не сбивать тему на Custom Palette!)
         auto hdr = CCLabelBMFont::create("Loon Surface & Blur Settings", "chatFont.fnt");
         hdr->setScale(0.76f);
         hdr->setColor(acc);
@@ -1460,7 +1444,6 @@ void ModMenuPopup::rebuildSubPopup(bool animateOpen) {
                                });
     }
     else if (m_activeSubFeature == mm::F::Glow) {
-        // Если нажали "..." на White Glow ИЛИ выбрали тему "Custom Palette":
         this->addSliderControl(m_subPopupHost, 32.f, 198.f, 396.f,
                                "White Glow Intensity", "%", 0.f, 100.f, true,
                                [] { return mm::state().glowIntensity * 100.f; },
@@ -1501,8 +1484,6 @@ void ModMenuPopup::rebuildSubPopup(bool animateOpen) {
         m_subPopupHost->runAction(CCEaseBackOut::create(CCScaleTo::create(0.16f, 1.0f)));
     }
 }
-
-// ============================ Обработка касаний ============================
 
 bool ModMenuPopup::ccTouchBegan(CCTouch* touch, CCEvent* event) {
     CCPoint lp = m_mainLayer->convertToNodeSpace(touch->getLocation());
@@ -1643,9 +1624,11 @@ void ModMenuPopup::onCloseSub(CCObject*) {
 void ModMenuPopup::onModInfo(CCObject* sender) {
     this->animatePress(static_cast<CCNode*>(sender));
     FLAlertLayer::create(
-        "About Loon Client",
-        "<cy>Loon Client</c> — Modern Frosted Glass Menu for GD 2.2081.\n"
-        "<cg>Wallpaper & GIF Importer:</c> Import any .png, .jpg or animated .gif to fill the entire menu background!\n"
+        "About Loon Client (Geode 6.0.0)",
+        "<cy>Loon Client</c> — Frosted Glass Menu for iOS & Android (GD 2.2091).
+"
+        "<cg>Wallpaper & GIF Importer:</c> Import any .png, .jpg or animated .gif to fill the entire menu background!
+"
         "<cg>Quality Modes:</c> Choose 360p, 640p or 1080p for zero lag.",
         "Got It"
     )->show();
@@ -1702,29 +1685,49 @@ void ModMenuPopup::onGifQualitySelect(CCObject* sender) {
     this->rebuildSubPopup(false);
 }
 
-// Импорт своей картинки (.png / .jpg) или анимации (.gif) через системный проводник Android!
 void ModMenuPopup::onImportWallpaper(CCObject*) {
     file::FilePickOptions opts;
     opts.filters.push_back({"Images & GIFs", {"*.gif", "*.png", "*.jpg", "*.jpeg"}});
 
     async::spawn(
         file::pick(file::PickMode::OpenFile, opts),
-        [self = Ref<ModMenuPopup>(this)](Result<std::optional<std::filesystem::path>> res) {
+        [self = Ref<ModMenuPopup>(this)](auto res) {
             if (!res.isOk()) return;
             auto optPath = res.unwrap();
             if (!optPath.has_value()) return;
 
-            std::string chosen = optPath.value().string();
-            if (chosen.empty()) return;
+            std::string srcPath = geode::utils::string::pathToString(optPath.value());
+            if (srcPath.empty()) return;
 
-            mm::state().customBgPath = chosen;
+            std::string ext = ".png";
+            if (srcPath.size() >= 4) {
+                std::string tail = srcPath.substr(srcPath.size() - 4);
+                for (auto& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (tail == ".gif") ext = ".gif";
+                else if (tail == ".jpg") ext = ".jpg";
+            }
+
+            auto savedFile = Mod::get()->getConfigDir() / ("loon_wallpaper" + ext);
+            std::string dstPath = geode::utils::string::pathToString(savedFile);
+
+            {
+                std::ifstream in(srcPath, std::ios::binary);
+                std::ofstream out(dstPath, std::ios::binary | std::ios::trunc);
+                if (in && out) {
+                    out << in.rdbuf();
+                } else {
+                    dstPath = srcPath;
+                }
+            }
+
+            mm::state().customBgPath = dstPath;
             mm::set(mm::F::CustomWallpaper, true);
             mm::save(mm::F::CustomWallpaper);
             mm::saveAll();
 
             if (self) {
                 self->reloadCustomWallpaper();
-                self-> redrawFrame();
+                self->redrawFrame();
                 self->rebuildSubPopup(false);
             }
         }

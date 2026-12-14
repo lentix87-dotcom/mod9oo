@@ -3,6 +3,7 @@
 #include <Geode/modify/CCTouchDispatcher.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/GameManager.hpp>
 #include <Geode/modify/GJGameLevel.hpp>
@@ -18,7 +19,6 @@ namespace {
 
 constexpr float PI_F = 3.14159265f;
 
-// Правильный premultiplied цвет для CCDrawNode (чтобы Opacity работала на 100%!)
 ccColor4F PM(ccColor3B c, float a) {
     return { (c.r / 255.f) * a, (c.g / 255.f) * a, (c.b / 255.f) * a, a };
 }
@@ -60,7 +60,6 @@ void drawBtnRoundRect(CCDrawNode* n, CCPoint o, CCSize s, float r, ccColor4F fil
     }
 }
 
-// ----- Глобальная кнопка "L" с прямым перехватом касаний -----
 class FloatingLButton : public CCNode {
     CCDrawNode* m_bg = nullptr;
     CCLabelBMFont* m_lbl = nullptr;
@@ -119,7 +118,7 @@ public:
         if (scene && scene->getChildByType<ModMenuPopup>(0)) return false;
 
         auto pl = PlayLayer::get();
-        if (!pl) return true; // В любых меню видна всегда!
+        if (!pl) return true;
 
         bool paused = m_inPause || pl->m_isPaused || (scene && scene->getChildByType<PauseLayer>(0) != nullptr);
         if (paused) return mm::on(mm::F::BtnShowInPause);
@@ -153,7 +152,6 @@ public:
         this->visit();
     }
 
-    // Прямая обработка нажатия из хука CCTouchDispatcher
     bool handleTouchBegan(CCTouch* touch) {
         if (!touch || !this->shouldBeVisible()) return false;
 
@@ -217,7 +215,6 @@ $on_mod(Loaded) {
     mm::load();
 }
 
-// 1. Отрисовка кнопки L поверх всех сцен без морганий
 class $modify(MMLoonDirector, CCDirector) {
     void drawScene() {
         CCDirector::drawScene();
@@ -227,7 +224,6 @@ class $modify(MMLoonDirector, CCDirector) {
     }
 };
 
-// 2. Железобетонный перехват касаний напрямую в CCTouchDispatcher!
 class $modify(MMLoonTouchDispatcher, CCTouchDispatcher) {
     void touches(CCSet* touches, CCEvent* event, unsigned int type) {
         if (touches && touches->count() > 0) {
@@ -258,6 +254,83 @@ class $modify(MMPauseLayer, PauseLayer) {
     void onQuit(CCObject* sender) {
         FloatingLButton::get()->setPausedState(false);
         PauseLayer::onQuit(sender);
+    }
+};
+
+// ----- TPS Bypass, Хитбоксы, No Mirror и Hide Attempts -----
+class $modify(MMFrameLayer, GJBaseGameLayer) {
+    struct Fields {
+        double tpsAccum = 0.0;
+        bool inSubStep = false;
+    };
+
+    void update(float dt) {
+        auto pl = PlayLayer::get();
+        auto& f = m_fields;
+
+        if (f->inSubStep || !pl || pl->m_isPaused) {
+            GJBaseGameLayer::update(dt);
+            return;
+        }
+
+        if (mm::on(mm::F::TpsBypass) && mm::state().customTps > 60) {
+            float speedMult = mm::speed();
+            double targetTps = static_cast<double>(std::clamp(mm::state().customTps, 60, 2400));
+            double stepSize = (1.0 / targetTps) * static_cast<double>(speedMult);
+
+            f->tpsAccum += static_cast<double>(dt);
+            int steps = static_cast<int>(std::floor(f->tpsAccum / stepSize));
+            if (steps > 20) {
+                steps = 20;
+                f->tpsAccum = 0.0;
+            } else if (steps > 0) {
+                f->tpsAccum -= steps * stepSize;
+            }
+
+            if (steps > 0) {
+                f->inSubStep = true;
+                float subDt = static_cast<float>(stepSize);
+                for (int i = 0; i < steps; i++) {
+                    GJBaseGameLayer::update(subDt);
+                }
+                f->inSubStep = false;
+            }
+        } else {
+            f->tpsAccum = 0.0;
+            GJBaseGameLayer::update(dt);
+        }
+
+        if (pl->m_attemptLabel) {
+            pl->m_attemptLabel->setVisible(!mm::on(mm::F::HideAttempts));
+        }
+        if (mm::on(mm::F::Hitboxes)) {
+            this->updateDebugDraw();
+        }
+    }
+
+    void toggleFlipped(bool p0, bool p1) {
+        if (mm::on(mm::F::NoMirror)) return;
+        GJBaseGameLayer::toggleFlipped(p0, p1);
+    }
+
+    void updateDebugDraw() {
+        if (!mm::on(mm::F::Hitboxes)) {
+            GJBaseGameLayer::updateDebugDraw();
+            return;
+        }
+
+        auto pl = PlayLayer::get();
+        static unsigned int lastFrame = 0xFFFFFFFFu;
+        unsigned int frame = CCDirector::get()->getTotalFrames();
+        if (pl && frame == lastFrame) return;
+        lastFrame = frame;
+
+        bool wasPractice = pl ? pl->m_isPracticeMode : false;
+        if (pl) pl->m_isPracticeMode = true;
+        GJBaseGameLayer::updateDebugDraw();
+        if (pl) pl->m_isPracticeMode = wasPractice;
+
+        if (m_debugDrawNode) m_debugDrawNode->setVisible(true);
     }
 };
 
@@ -311,6 +384,11 @@ class $modify(MMPlayLayer, PlayLayer) {
         auto& f = m_fields;
 
         if (mm::cheating()) mm::tainted() = true;
+
+        if (mm::on(mm::F::Jump)) {
+            if (m_player1) m_player1->m_isOnGround = true;
+            if (m_player2) m_player2->m_isOnGround = true;
+        }
 
         f->frameCount++;
         auto now = std::chrono::steady_clock::now();
@@ -397,6 +475,17 @@ class $modify(MMPlayLayer, PlayLayer) {
         PlayLayer::destroyPlayer(player, object);
     }
 
+    void levelComplete() {
+        if (mm::safeActive()) {
+            bool wasTest = m_isTestMode;
+            m_isTestMode = true;
+            PlayLayer::levelComplete();
+            m_isTestMode = wasTest;
+            return;
+        }
+        PlayLayer::levelComplete();
+    }
+
     void onQuit() {
         mm::applySpeed(false);
         mm::tainted() = false;
@@ -408,6 +497,9 @@ class $modify(MMPlayLayer, PlayLayer) {
 class $modify(MMPlayerObject, PlayerObject) {
     bool pushButton(PlayerButton btn) {
         g_clicks.push_back(std::chrono::steady_clock::now());
+        if (mm::on(mm::F::Jump) && btn == PlayerButton::Jump) {
+            m_isOnGround = true;
+        }
         return PlayerObject::pushButton(btn);
     }
     void playDeathEffect() {

@@ -41,12 +41,10 @@ protected:
     bool m_hasSubSettings = false;
     mm::F m_activeSubFeature = mm::F::COUNT;
 
-    // Многослойный Screen Blur
     CCNode* m_screenBlurHost = nullptr;
     std::vector<CCSprite*> m_blurPasses;
     CCDrawNode* m_blurFrostOverlay = nullptr;
 
-    // Слои окна Loon Client
     CCDrawNode* m_bgNode = nullptr;
     CCDrawNode* m_glowNode = nullptr;
     CCDrawNode* m_particleNode = nullptr;
@@ -55,7 +53,6 @@ protected:
     CCNode* m_subPopupHost = nullptr;
     CCMenu* m_mainCardsMenu = nullptr;
 
-    // Импортированные обои (PNG / JPG / Анимированный GIF) на 100% окна со скруглением!
     CCClippingNode* m_wallpaperClip = nullptr;
     CCDrawNode* m_wallpaperStencil = nullptr;
     CCSprite* m_wallpaperSprite = nullptr;
@@ -66,12 +63,10 @@ protected:
     std::string m_loadedBgPath;
     int m_loadedGifQuality = -1;
 
-    // Живое превью кнопки L
     CCNode* m_previewBtnRoot = nullptr;
     CCDrawNode* m_previewBtnBg = nullptr;
     CCLabelBMFont* m_previewBtnLbl = nullptr;
 
-    // Визуальная палитра (открывается ТОЛЬКО для Custom Palette)
     bool m_hasPalette = false;
     CCRect m_svRect;
     CCRect m_hueRect;
@@ -91,17 +86,14 @@ protected:
     void onExit() override;
     void update(float dt) override;
 
-    // Screen Blur
     void createScreenBlur();
     void updateScreenBlurOpacity();
 
-    // Загрузка и отрисовка пользовательских обоев и GIF на 100% окна меню
     void reloadCustomWallpaper();
     void fitWallpaperSprite(CCTexture2D* tex);
     void updateWallpaperClipMask();
     void updateCustomWallpaper(float dt);
 
-    // Отрисовка Loon Client
     void redrawFrame();
     void redrawTabSlider();
     void redrawLButtonPreview();
