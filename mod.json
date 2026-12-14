@@ -1,0 +1,12 @@
+{
+    "geode": "6.0.0",
+    "gd": {
+        "android": "2.2091",
+        "ios": "2.2091"
+    },
+    "id": "yourname.modmenu",
+    "name": "Loon Client",
+    "version": "v2.1.0",
+    "developer": "LoonDev",
+    "description": "Loon Client Mod Menu with Custom Themes, GIF Wallpaper & Practice Tools for iOS and Android"
+}
