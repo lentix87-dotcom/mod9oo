@@ -1579,12 +1579,12 @@ void ModMenuPopup::onImportWallpaper(CCObject*) {
                 else if (e == ".jpg" || e == ".jpeg") ext = ".jpg";
             }
 
-            auto const cfgDir = Mod::get()->getConfigDir();
-            auto const savedFile = cfgDir / ("loon_wallpaper" + ext);
+            std::filesystem::path const cfgDir(Mod::get()->getConfigDir().string());
+            std::filesystem::path const savedFile = cfgDir / ("loon_wallpaper" + ext);
             std::string dstPath = savedFile.string();
 
             std::error_code ec;
-            bool const sameFile = std::filesystem::equivalent(srcPath, savedFile, ec) && !ec;
+            bool const sameFile = std::filesystem::equivalent(std::filesystem::path(srcPath), savedFile, ec) && !ec;
             if (!sameFile) {
                 std::ifstream in(srcPath, std::ios::binary);
                 std::ofstream out(dstPath, std::ios::binary | std::ios::trunc);

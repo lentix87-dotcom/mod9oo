@@ -61,7 +61,7 @@ void drawBtnRoundRect(CCDrawNode* n, CCPoint o, CCSize s, float r, ccColor4F fil
 }
 
 // Плавающая кнопка "L". Это обычный слой, который живёт поверх всех сцен
-// (SceneManager::keepAcrossScenes), сам ловит касания через targeted-делегат и сам себя
+// (OverlayManager::get()->addChild), сам ловит касания через targeted-делегат и сам себя
 // обновляет/рисует. Хуки на CCDirector::drawScene (для рисования) и CCTouchDispatcher
 // (для касаний) больше не нужны.
 class FloatingLButton : public CCLayer {
@@ -74,7 +74,7 @@ class FloatingLButton : public CCLayer {
     CCPoint m_targetPos;
     bool m_inPause = false;
 
-    CCPoint toParentSpace(CCTouch* touch) const {
+    CCPoint toParentSpace(CCTouch* touch) {
         CCPoint loc = touch->getLocation();
         auto parent = this->getParent();
         return parent ? parent->convertToNodeSpace(loc) : loc;
@@ -100,8 +100,11 @@ public:
         btn->setZOrder(5000);
         s_instance = btn;
 
-        SceneManager::get()->keepAcrossScenes(btn);
-        if (!btn->getParent()) scene->addChild(btn);
+        if (auto overlay = OverlayManager::get()) {
+            overlay->addChild(btn);
+        } else if (!btn->getParent()) {
+            scene->addChild(btn);
+        }
     }
 
     void setPausedState(bool paused) { m_inPause = paused; }
