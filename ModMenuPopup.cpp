@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <thread>
 
 namespace {
 
@@ -124,215 +126,6 @@ void drawLoonGlass(CCDrawNode* n, CCPoint o, CCSize s, float r, ccColor3B col, f
     }
 }
 
-bool decodeGifFile(std::string const& path, int qualityMode,
-                   std::vector<Ref<CCTexture2D>>& outFrames,
-                   std::vector<float>& outDelays) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file) return false;
-    auto fsize = file.tellg();
-    if (fsize < 14 || fsize > 45 * 1024 * 1024) return false;
-    file.seekg(0, std::ios::beg);
-    std::vector<uint8_t> d(static_cast<size_t>(fsize));
-    if (!file.read(reinterpret_cast<char*>(d.data()), fsize)) return false;
-
-    if (d[0] != 'G' || d[1] != 'I' || d[2] != 'F') return false;
-
-    int canvasW = d[6] | (d[7] << 8);
-    int canvasH = d[8] | (d[9] << 8);
-    if (canvasW <= 0 || canvasH <= 0 || canvasW > 4096 || canvasH > 4096) return false;
-
-    uint8_t packed = d[10];
-    size_t pos = 13;
-    std::vector<uint8_t> gct;
-    if (packed & 0x80) {
-        int gctSize = 1 << ((packed & 7) + 1);
-        if (pos + gctSize * 3 > d.size()) return false;
-        gct.assign(d.begin() + pos, d.begin() + pos + gctSize * 3);
-        pos += gctSize * 3;
-    }
-
-    int maxTargetW = (qualityMode == 0) ? 360 : (qualityMode == 1 ? 640 : 1080);
-    int downScale = std::max(1, canvasW / maxTargetW);
-    int outW = std::max(1, canvasW / downScale);
-    int outH = std::max(1, canvasH / downScale);
-
-    std::vector<uint8_t> canvas(static_cast<size_t>(canvasW) * canvasH * 4, 0);
-    std::vector<uint8_t> scaledBuf(static_cast<size_t>(outW) * outH * 4, 0);
-
-    int transIndex = -1;
-    float delaySec = 0.08f;
-
-    while (pos < d.size()) {
-        uint8_t block = d[pos++];
-        if (block == 0x3B) break;
-
-        if (block == 0x21) {
-            if (pos >= d.size()) break;
-            uint8_t extLabel = d[pos++];
-            if (extLabel == 0xF9 && pos + 6 <= d.size()) {
-                uint8_t blkSize = d[pos++];
-                if (blkSize >= 4) {
-                    uint8_t gcePacked = d[pos];
-                    uint16_t delayCs = d[pos + 1] | (d[pos + 2] << 8);
-                    uint8_t tIdx = d[pos + 3];
-                    transIndex = (gcePacked & 1) ? tIdx : -1;
-                    delaySec = std::max(0.03f, static_cast<float>(delayCs) / 100.f);
-                }
-                pos += blkSize;
-                if (pos < d.size() && d[pos] == 0) pos++;
-            } else {
-                while (pos < d.size()) {
-                    uint8_t subLen = d[pos++];
-                    if (subLen == 0) break;
-                    pos += subLen;
-                }
-            }
-        }
-        else if (block == 0x2C) {
-            if (pos + 9 > d.size()) break;
-            int left = d[pos] | (d[pos + 1] << 8);
-            int top  = d[pos + 2] | (d[pos + 3] << 8);
-            int w    = d[pos + 4] | (d[pos + 5] << 8);
-            int h    = d[pos + 6] | (d[pos + 7] << 8);
-            uint8_t imgPacked = d[pos + 8];
-            pos += 9;
-
-            std::vector<uint8_t> const* pal = &gct;
-            std::vector<uint8_t> lct;
-            if (imgPacked & 0x80) {
-                int lctSize = 1 << ((imgPacked & 7) + 1);
-                if (pos + lctSize * 3 > d.size()) break;
-                lct.assign(d.begin() + pos, d.begin() + pos + lctSize * 3);
-                pos += lctSize * 3;
-                pal = &lct;
-            }
-
-            if (pos >= d.size()) break;
-            int minCodeSize = d[pos++];
-            if (minCodeSize < 2 || minCodeSize > 11) break;
-
-            std::vector<uint8_t> compressed;
-            while (pos < d.size()) {
-                uint8_t subLen = d[pos++];
-                if (subLen == 0) break;
-                if (pos + subLen > d.size()) break;
-                compressed.insert(compressed.end(), d.begin() + pos, d.begin() + pos + subLen);
-                pos += subLen;
-            }
-
-            int clearCode = 1 << minCodeSize;
-            int eoiCode = clearCode + 1;
-            int availCode = clearCode + 2;
-            int codeSize = minCodeSize + 1;
-            int codeMask = (1 << codeSize) - 1;
-            int oldCode = -1;
-
-            std::vector<int> prefix(4096, 0);
-            std::vector<uint8_t> suffix(4096, 0);
-            std::vector<uint8_t> stack(4096, 0);
-            for (int i = 0; i < clearCode; i++) suffix[i] = static_cast<uint8_t>(i);
-
-            int bitBuf = 0, bitCnt = 0, firstChar = 0, sp = 0;
-            size_t bytePos = 0;
-            int pxIdx = 0, totalPx = w * h;
-
-            while (pxIdx < totalPx) {
-                while (sp > 0 && pxIdx < totalPx) {
-                    uint8_t colorIdx = stack[--sp];
-                    int cx = left + (pxIdx % w);
-                    int cy = top + (pxIdx / w);
-                    if (cx >= 0 && cx < canvasW && cy >= 0 && cy < canvasH) {
-                        if (colorIdx != transIndex && static_cast<size_t>(colorIdx) * 3 + 2 < pal->size()) {
-                            size_t dst = (static_cast<size_t>(cy) * canvasW + cx) * 4;
-                            canvas[dst + 0] = (*pal)[colorIdx * 3 + 0];
-                            canvas[dst + 1] = (*pal)[colorIdx * 3 + 1];
-                            canvas[dst + 2] = (*pal)[colorIdx * 3 + 2];
-                            canvas[dst + 3] = 255;
-                        }
-                    }
-                    pxIdx++;
-                }
-                if (pxIdx >= totalPx) break;
-
-                while (bitCnt < codeSize && bytePos < compressed.size()) {
-                    bitBuf |= static_cast<int>(compressed[bytePos++]) << bitCnt;
-                    bitCnt += 8;
-                }
-                if (bitCnt < codeSize) break;
-
-                int code = bitBuf & codeMask;
-                bitBuf >>= codeSize;
-                bitCnt -= codeSize;
-
-                if (code == clearCode) {
-                    codeSize = minCodeSize + 1;
-                    codeMask = (1 << codeSize) - 1;
-                    availCode = clearCode + 2;
-                    oldCode = -1;
-                    continue;
-                }
-                if (code == eoiCode) break;
-
-                if (oldCode == -1) {
-                    firstChar = suffix[code];
-                    stack[sp++] = static_cast<uint8_t>(firstChar);
-                    oldCode = code;
-                    continue;
-                }
-
-                int inCode = code;
-                if (code >= availCode) {
-                    stack[sp++] = static_cast<uint8_t>(firstChar);
-                    code = oldCode;
-                }
-                while (code >= clearCode && sp < 4095) {
-                    stack[sp++] = suffix[code];
-                    code = prefix[code];
-                }
-                firstChar = suffix[code];
-                if (sp < 4095) stack[sp++] = static_cast<uint8_t>(firstChar);
-
-                if (availCode < 4096) {
-                    prefix[availCode] = oldCode;
-                    suffix[availCode] = static_cast<uint8_t>(firstChar);
-                    availCode++;
-                    if ((availCode & codeMask) == 0 && availCode < 4096) {
-                        codeSize++;
-                        codeMask = (1 << codeSize) - 1;
-                    }
-                }
-                oldCode = inCode;
-            }
-
-            for (int y = 0; y < outH; y++) {
-                int srcY = std::min(canvasH - 1, y * downScale);
-                for (int x = 0; x < outW; x++) {
-                    int srcX = std::min(canvasW - 1, x * downScale);
-                    size_t sOff = (static_cast<size_t>(srcY) * canvasW + srcX) * 4;
-                    size_t dOff = (static_cast<size_t>(y) * outW + x) * 4;
-                    scaledBuf[dOff + 0] = canvas[sOff + 0];
-                    scaledBuf[dOff + 1] = canvas[sOff + 1];
-                    scaledBuf[dOff + 2] = canvas[sOff + 2];
-                    scaledBuf[dOff + 3] = canvas[sOff + 3];
-                }
-            }
-
-            auto tex = new CCTexture2D();
-            if (tex->initWithData(scaledBuf.data(), kCCTexture2DPixelFormat_RGBA8888, outW, outH, CCSize(outW, outH))) {
-                outFrames.push_back(tex);
-                outDelays.push_back(delaySec);
-            }
-            tex->release();
-
-            if (outFrames.size() >= 48) break;
-        } else {
-            break;
-        }
-    }
-
-    return !outFrames.empty();
-}
-
 } // namespace
 
 ModMenuPopup* ModMenuPopup::create() {
@@ -436,7 +229,73 @@ void ModMenuPopup::fitWallpaperSprite(CCTexture2D* tex) {
     m_wallpaperSprite->setScale(coverScale);
 }
 
+void ModMenuPopup::cancelGifJob() {
+    if (m_gifJob) m_gifJob->cancel.store(true, std::memory_order_relaxed);
+    m_gifJob.reset();
+    m_gifUploadIdx = 0;
+}
+
+void ModMenuPopup::startGifDecode(std::string const& path, int quality) {
+    auto job = std::make_shared<GifJob>();
+    m_gifJob = job;
+    m_gifUploadIdx = 0;
+
+    int const maxW = (quality == 0) ? 360 : (quality == 1 ? 640 : 1080);
+    // бюджет памяти под все кадры: при превышении декодер пропускает часть кадров
+    size_t const budget = (quality == 0 ? 32u : (quality == 1 ? 64u : 96u)) * 1024u * 1024u;
+
+    std::thread([job, path, maxW, budget]() {
+        std::vector<uint8_t> data;
+        {
+            std::ifstream file(path, std::ios::binary | std::ios::ate);
+            if (file) {
+                auto fsize = file.tellg();
+                if (fsize >= 14 && fsize <= 45 * 1024 * 1024) {
+                    data.resize(static_cast<size_t>(fsize));
+                    file.seekg(0, std::ios::beg);
+                    if (!file.read(reinterpret_cast<char*>(data.data()), fsize)) data.clear();
+                }
+            }
+        }
+        if (!data.empty()) {
+            job->ok = gif::decode(data, maxW, budget, job->result, &job->cancel);
+        }
+        job->done.store(true, std::memory_order_release);
+    }).detach();
+}
+
+// Забирает готовые кадры из фонового потока: не больше нескольких текстур за тик,
+// чтобы загрузка в GPU не вызывала фриз.
+void ModMenuPopup::pollGifJob() {
+    if (!m_gifJob || !m_gifJob->done.load(std::memory_order_acquire)) return;
+
+    if (!m_gifJob->ok) {
+        m_gifJob.reset();
+        return;
+    }
+
+    auto& r = m_gifJob->result;
+    int uploaded = 0;
+    while (m_gifUploadIdx < r.frames.size() && uploaded < 6) {
+        auto& fr = r.frames[m_gifUploadIdx];
+        auto tex = new CCTexture2D();
+        if (tex->initWithData(fr.rgba.data(), kCCTexture2DPixelFormat_RGBA8888, r.width, r.height,
+                              CCSize(static_cast<float>(r.width), static_cast<float>(r.height)))) {
+            m_gifFrames.push_back(tex);
+            m_gifDelays.push_back(fr.delay);
+            if (m_gifFrames.size() == 1) this->fitWallpaperSprite(m_gifFrames[0]);
+        }
+        tex->release();
+        std::vector<uint8_t>().swap(fr.rgba);
+        ++m_gifUploadIdx;
+        ++uploaded;
+    }
+
+    if (m_gifUploadIdx >= r.frames.size()) m_gifJob.reset();
+}
+
 void ModMenuPopup::reloadCustomWallpaper() {
+    this->cancelGifJob();
     m_gifFrames.clear();
     m_gifDelays.clear();
     m_gifCurFrame = 0;
@@ -450,17 +309,22 @@ void ModMenuPopup::reloadCustomWallpaper() {
         if (m_wallpaperClip) m_wallpaperClip->setVisible(false);
         return;
     }
-    std::ifstream checkFile(path, std::ios::binary);
-    if (!checkFile.good()) {
-        if (m_wallpaperClip) m_wallpaperClip->setVisible(false);
-        return;
-    }
-    checkFile.close();
 
-    if (decodeGifFile(path, m_loadedGifQuality, m_gifFrames, m_gifDelays)) {
-        if (m_wallpaperSprite && !m_gifFrames.empty()) {
-            this->fitWallpaperSprite(m_gifFrames[0]);
+    bool isGif = false;
+    {
+        std::ifstream f(path, std::ios::binary);
+        if (!f.good()) {
+            if (m_wallpaperClip) m_wallpaperClip->setVisible(false);
+            return;
         }
+        char magic[3] = {0, 0, 0};
+        f.read(magic, 3);
+        isGif = f.gcount() == 3 && magic[0] == 'G' && magic[1] == 'I' && magic[2] == 'F';
+    }
+
+    if (isGif) {
+        // тяжёлое декодирование — в фоне; кадры подхватит pollGifJob() из update()
+        this->startGifDecode(path, m_loadedGifQuality);
         return;
     }
 
@@ -476,6 +340,8 @@ void ModMenuPopup::reloadCustomWallpaper() {
 
 void ModMenuPopup::updateCustomWallpaper(float dt) {
     if (!m_wallpaperClip || !m_wallpaperSprite) return;
+
+    this->pollGifJob();
 
     bool wpOn = mm::on(mm::F::CustomWallpaper) && !mm::state().customBgPath.empty();
     if (!wpOn) {
@@ -496,7 +362,7 @@ void ModMenuPopup::updateCustomWallpaper(float dt) {
     m_wallpaperSprite->setOpacity(static_cast<GLubyte>(255.f * std::clamp(mm::state().gifOpacity, 0.15f, 1.f)));
 
     if (m_gifFrames.size() > 1) {
-        float realDt = std::clamp(dt / std::max(mm::speed(), 0.25f), 0.002f, 0.05f);
+        float realDt = std::clamp(dt / mm::timeScale(), 0.002f, 0.05f);
         m_gifTimer += realDt;
         float curDelay = m_gifDelays[m_gifCurFrame];
         if (m_gifTimer >= curDelay) {
@@ -666,6 +532,7 @@ bool ModMenuPopup::init() {
 void ModMenuPopup::onExit() {
     mm::state().menuOpen = false;
     mm::saveAll();
+    this->cancelGifJob();
     m_gifFrames.clear();
     Popup::onExit();
 }
@@ -692,7 +559,7 @@ void ModMenuPopup::update(float dt) {
     int pType = mm::state().particleType;
     if (pType <= 0) return;
 
-    float realDt = std::clamp(dt / std::max(mm::speed(), 0.25f), 0.002f, 0.05f);
+    float realDt = std::clamp(dt / mm::timeScale(), 0.002f, 0.05f);
 
     for (auto& p : m_particles) {
         p.pos.x += p.vel.x * realDt;
@@ -1701,24 +1568,39 @@ void ModMenuPopup::onImportWallpaper(CCObject*) {
             std::string srcPath = optPath.value().string();
             if (srcPath.empty()) return;
 
+            // Расширение берём целиком из имени файла (".jpeg" раньше превращалось в ".png"
+            // с JPEG-данными внутри, и обои не грузились). cocos выбирает декодер по расширению,
+            // поэтому ".jpeg" сохраняем как ".jpg".
             std::string ext = ".png";
-            if (srcPath.size() >= 4) {
-                std::string tail = srcPath.substr(srcPath.size() - 4);
-                for (auto& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                if (tail == ".gif") ext = ".gif";
-                else if (tail == ".jpg") ext = ".jpg";
+            {
+                std::string e = std::filesystem::path(srcPath).extension().string();
+                for (auto& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (e == ".gif") ext = ".gif";
+                else if (e == ".jpg" || e == ".jpeg") ext = ".jpg";
             }
 
-            auto savedFile = Mod::get()->getConfigDir() / ("loon_wallpaper" + ext);
+            auto const cfgDir = Mod::get()->getConfigDir();
+            auto const savedFile = cfgDir / ("loon_wallpaper" + ext);
             std::string dstPath = savedFile.string();
 
-            {
+            std::error_code ec;
+            bool const sameFile = std::filesystem::equivalent(srcPath, savedFile, ec) && !ec;
+            if (!sameFile) {
                 std::ifstream in(srcPath, std::ios::binary);
                 std::ofstream out(dstPath, std::ios::binary | std::ios::trunc);
                 if (in && out) {
                     out << in.rdbuf();
                 } else {
                     dstPath = srcPath;
+                }
+            }
+
+            // убираем старые копии с другими расширениями, чтобы не копился мусор
+            if (dstPath == savedFile.string()) {
+                for (char const* old : {".png", ".gif", ".jpg", ".jpeg"}) {
+                    if (ext == old) continue;
+                    std::error_code rmEc;
+                    std::filesystem::remove(cfgDir / (std::string("loon_wallpaper") + old), rmEc);
                 }
             }
 

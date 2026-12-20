@@ -306,22 +306,65 @@ inline bool safeActive() {
     return on(F::Safe) || (on(F::AutoSafe) && (cheating() || tainted()));
 }
 
+// Реальный множитель времени планировщика. dt, который приходит в update(),
+// уже умножен на него, поэтому для "настоящего" dt нужно делить именно на это значение,
+// а не на выбранную в меню скорость (она применяется только внутри уровня).
+inline float timeScale() {
+    return std::max(cocos2d::CCDirector::get()->getScheduler()->getTimeScale(), 0.05f);
+}
+
+inline bool& speedApplied() {
+    static bool a = false;
+    return a;
+}
+
+// Вызывается каждый кадр. Трогает таймскейл только если его меняли мы,
+// чтобы не затирать значение, выставленное другим модом.
 inline void applySpeed(bool inLevel) {
-    cocos2d::CCDirector::get()->getScheduler()->setTimeScale(inLevel ? speed() : 1.f);
+    auto sch = cocos2d::CCDirector::get()->getScheduler();
+    float const want = inLevel ? speed() : 1.f;
+    if (want != 1.f) {
+        sch->setTimeScale(want);
+        speedApplied() = true;
+    } else if (speedApplied()) {
+        sch->setTimeScale(1.f);
+        speedApplied() = false;
+    }
+}
+
+// ---------- Игровые переменные: включаем и ОБЯЗАТЕЛЬНО возвращаем обратно ----------
+// Исходное значение запоминается в сохранениях мода (-1 = ничего не меняли), поэтому
+// откат работает и после перезапуска игры или вылета с включённой функцией.
+inline void syncGameVar(char const* var, bool wantOn) {
+    auto gm = GameManager::get();
+    if (!gm) return;
+    auto m = geode::Mod::get();
+    std::string const k = fmt::format("gvbackup_{}", var);
+    int const backup = m->getSavedValue<int>(k, -1);
+    if (wantOn) {
+        if (backup < 0) m->setSavedValue<int>(k, gm->getGameVariable(var) ? 1 : 0);
+        gm->setGameVariable(var, true);
+    } else if (backup >= 0) {
+        gm->setGameVariable(var, backup == 1);
+        m->setSavedValue<int>(k, -1);
+    }
 }
 
 inline void applyNoShake() {
-    if (on(F::NoShake)) {
-        GameManager::get()->setGameVariable("0081", true);
-    }
+    syncGameVar("0081", on(F::NoShake));
 }
 
 inline void applyHitboxes() {
-    if (on(F::Hitboxes)) {
-        auto gm = GameManager::get();
-        gm->setGameVariable("0166", true);
-        gm->setGameVariable("0171", true);
-    }
+    bool const v = on(F::Hitboxes);
+    syncGameVar("0166", v);
+    syncGameVar("0171", v);
+}
+
+// Вызывать один раз после загрузки сохранения игры (например, при первом MenuLayer::init):
+// вернёт переменные, если игра закрылась/упала с включёнными хитбоксами.
+inline void restoreGameVars() {
+    applyHitboxes();
+    applyNoShake();
 }
 
 } // namespace mm

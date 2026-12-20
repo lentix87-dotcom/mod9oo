@@ -3,8 +3,11 @@
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/utils/file.hpp>
 #include <array>
+#include <atomic>
 #include <functional>
+#include <memory>
 #include <vector>
+#include "GifDecoder.hpp"
 #include "Settings.hpp"
 
 using namespace geode::prelude;
@@ -37,6 +40,15 @@ protected:
 
     enum class TouchMode { None, Slider, PaletteSV, PaletteHue };
 
+    // Фоновое декодирование GIF: поток пишет в result, popup забирает кадры в update()
+    // и создаёт из них текстуры (GL-вызовы допустимы только в главном потоке).
+    struct GifJob {
+        std::atomic<bool> done{false};
+        std::atomic<bool> cancel{false};
+        bool ok = false;
+        gif::Result result;
+    };
+
     int m_currentTab = 0;
     bool m_hasSubSettings = false;
     mm::F m_activeSubFeature = mm::F::COUNT;
@@ -62,6 +74,8 @@ protected:
     float m_gifTimer = 0.f;
     std::string m_loadedBgPath;
     int m_loadedGifQuality = -1;
+    std::shared_ptr<GifJob> m_gifJob;
+    size_t m_gifUploadIdx = 0;
 
     CCNode* m_previewBtnRoot = nullptr;
     CCDrawNode* m_previewBtnBg = nullptr;
@@ -90,6 +104,9 @@ protected:
     void updateScreenBlurOpacity();
 
     void reloadCustomWallpaper();
+    void startGifDecode(std::string const& path, int quality);
+    void cancelGifJob();
+    void pollGifJob();
     void fitWallpaperSprite(CCTexture2D* tex);
     void updateWallpaperClipMask();
     void updateCustomWallpaper(float dt);

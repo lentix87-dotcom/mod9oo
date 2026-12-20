@@ -1,6 +1,6 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCDirector.hpp>
-#include <Geode/modify/CCTouchDispatcher.hpp>
+#include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -60,33 +60,54 @@ void drawBtnRoundRect(CCDrawNode* n, CCPoint o, CCSize s, float r, ccColor4F fil
     }
 }
 
-class FloatingLButton : public CCNode {
+// Плавающая кнопка "L". Это обычный слой, который живёт поверх всех сцен
+// (SceneManager::keepAcrossScenes), сам ловит касания через targeted-делегат и сам себя
+// обновляет/рисует. Хуки на CCDirector::drawScene (для рисования) и CCTouchDispatcher
+// (для касаний) больше не нужны.
+class FloatingLButton : public CCLayer {
     CCDrawNode* m_bg = nullptr;
     CCLabelBMFont* m_lbl = nullptr;
     bool m_dragging = false;
     bool m_moved = false;
-    int m_activeTouchId = -1;
     CCPoint m_touchStart;
     CCPoint m_nodeStart;
     CCPoint m_targetPos;
     bool m_inPause = false;
 
+    CCPoint toParentSpace(CCTouch* touch) const {
+        CCPoint loc = touch->getLocation();
+        auto parent = this->getParent();
+        return parent ? parent->convertToNodeSpace(loc) : loc;
+    }
+
 public:
     static FloatingLButton* s_instance;
 
-    static FloatingLButton* get() {
-        if (!s_instance) {
-            s_instance = new FloatingLButton();
-            s_instance->init();
-            s_instance->retain();
+    // Может вернуть nullptr, пока кнопка ещё не создана (создаётся на первом кадре).
+    static FloatingLButton* get() { return s_instance; }
+
+    static void ensureCreated() {
+        if (s_instance) return;
+        auto scene = CCDirector::get()->getRunningScene();
+        if (!scene) return;
+
+        auto btn = new FloatingLButton();
+        if (!btn->init()) {
+            delete btn;
+            return;
         }
-        return s_instance;
+        btn->retain();
+        btn->setZOrder(5000);
+        s_instance = btn;
+
+        SceneManager::get()->keepAcrossScenes(btn);
+        if (!btn->getParent()) scene->addChild(btn);
     }
 
     void setPausedState(bool paused) { m_inPause = paused; }
 
     bool init() override {
-        if (!CCNode::init()) return false;
+        if (!CCLayer::init()) return false;
 
         auto ws = CCDirector::get()->getWinSize();
         if (mm::state().btnX < 15.f || mm::state().btnY < 15.f ||
@@ -109,13 +130,22 @@ public:
         m_lbl->setPosition({19.f, 20.f});
         this->addChild(m_lbl, 2);
 
+        this->setTouchMode(kCCTouchesOneByOne);
+        this->setTouchEnabled(true);
+        this->scheduleUpdate();
         return true;
+    }
+
+    // Приоритет выше обычных меню (-128), но ниже попапов (FLAlertLayer, -500):
+    // пока открыт любой попап, он забирает касания первым.
+    void registerWithTouchDispatcher() override {
+        CCDirector::get()->getTouchDispatcher()->addTargetedDelegate(this, -129, true);
     }
 
     bool shouldBeVisible() const {
         if (mm::state().menuOpen) return false;
         auto scene = CCDirector::get()->getRunningScene();
-        if (scene && scene->getChildByType<ModMenuPopup>(0)) return false;
+        if (scene && scene->getChildByType<FLAlertLayer>(0)) return false;
 
         auto pl = PlayLayer::get();
         if (!pl) return true;
@@ -125,15 +155,20 @@ public:
         return !mm::on(mm::F::BtnHideInGame);
     }
 
-    void tickAndDraw() {
-        if (!this->shouldBeVisible()) return;
+    void update(float dt) override {
+        bool const vis = this->shouldBeVisible();
+        this->setVisible(vis);
+        if (!vis) {
+            m_dragging = false;
+            return;
+        }
 
-        auto dir = CCDirector::get();
-        float dt = std::clamp(dir->getDeltaTime() / std::max(mm::speed(), 0.25f), 0.001f, 0.05f);
+        // dt уже умножен на таймскейл планировщика — возвращаем реальное время кадра
+        float const realDt = std::clamp(dt / mm::timeScale(), 0.001f, 0.05f);
         CCPoint cur = this->getPosition();
         CCPoint next = ccp(
-            cur.x + (m_targetPos.x - cur.x) * std::min(1.f, dt * 18.f),
-            cur.y + (m_targetPos.y - cur.y) * std::min(1.f, dt * 18.f)
+            cur.x + (m_targetPos.x - cur.x) * std::min(1.f, realDt * 18.f),
+            cur.y + (m_targetPos.y - cur.y) * std::min(1.f, realDt * 18.f)
         );
         this->setPosition(next);
 
@@ -148,14 +183,12 @@ public:
 
         m_lbl->setOpacity(static_cast<GLubyte>(255.f * a));
         this->setScale(m_dragging ? sc * 0.88f : sc);
-
-        this->visit();
     }
 
-    bool handleTouchBegan(CCTouch* touch) {
-        if (!touch || !this->shouldBeVisible()) return false;
+    bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
+        if (m_dragging || !touch || !this->shouldBeVisible()) return false;
 
-        CCPoint touchPos = touch->getLocation();
+        CCPoint touchPos = this->toParentSpace(touch);
         CCPoint center = this->getPosition();
         float halfHit = 22.f * std::clamp(mm::state().btnScale, 0.55f, 1.60f);
 
@@ -166,16 +199,15 @@ public:
 
         m_dragging = true;
         m_moved = false;
-        m_activeTouchId = touch->getID();
         m_touchStart = touchPos;
         m_nodeStart = m_targetPos;
         return true;
     }
 
-    bool handleTouchMoved(CCTouch* touch) {
-        if (!m_dragging || !touch || touch->getID() != m_activeTouchId) return false;
+    void ccTouchMoved(CCTouch* touch, CCEvent*) override {
+        if (!m_dragging || !touch) return;
 
-        CCPoint cur = touch->getLocation();
+        CCPoint cur = this->toParentSpace(touch);
         if (ccpDistance(cur, m_touchStart) > 5.f) {
             m_moved = true;
         }
@@ -187,14 +219,11 @@ public:
         );
         mm::state().btnX = m_targetPos.x;
         mm::state().btnY = m_targetPos.y;
-        return true;
     }
 
-    bool handleTouchEnded(CCTouch* touch) {
-        if (!m_dragging || !touch || touch->getID() != m_activeTouchId) return false;
-
+    void ccTouchEnded(CCTouch*, CCEvent*) override {
+        if (!m_dragging) return;
         m_dragging = false;
-        m_activeTouchId = -1;
         mm::saveAll();
 
         if (!m_moved) {
@@ -202,7 +231,13 @@ public:
                 p->show();
             }
         }
-        return true;
+    }
+
+    // Отмена касания (системный жест, звонок и т.п.): сохраняем позицию, но меню НЕ открываем.
+    void ccTouchCancelled(CCTouch*, CCEvent*) override {
+        if (!m_dragging) return;
+        m_dragging = false;
+        mm::saveAll();
     }
 };
 
@@ -217,42 +252,39 @@ $on_mod(Loaded) {
 
 class $modify(MMLoonDirector, CCDirector) {
     void drawScene() {
+        FloatingLButton::ensureCreated();
+        // Каждый кадр: скорость действует только пока открыт уровень, при любом выходе
+        // из него (в т.ч. не через PlayLayer::onQuit) множитель сам вернётся к 1.
+        mm::applySpeed(PlayLayer::get() != nullptr);
         CCDirector::drawScene();
-        if (this->getRunningScene()) {
-            FloatingLButton::get()->tickAndDraw();
-        }
     }
 };
 
-class $modify(MMLoonTouchDispatcher, CCTouchDispatcher) {
-    void touches(CCSet* touches, CCEvent* event, unsigned int type) {
-        if (touches && touches->count() > 0) {
-            auto touch = static_cast<CCTouch*>(touches->anyObject());
-            auto btn = FloatingLButton::get();
-
-            if (type == CCTOUCHBEGAN) {
-                if (btn->handleTouchBegan(touch)) return;
-            } else if (type == CCTOUCHMOVED) {
-                if (btn->handleTouchMoved(touch)) return;
-            } else if (type == CCTOUCHENDED || type == CCTOUCHCANCELLED) {
-                if (btn->handleTouchEnded(touch)) return;
-            }
+// Игровые переменные (хитбоксы/No Shake) возвращаем в исходное состояние после старта игры,
+// если прошлый запуск завершился с включёнными функциями.
+class $modify(MMMenuLayer, MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) return false;
+        static bool restored = false;
+        if (!restored) {
+            restored = true;
+            mm::restoreGameVars();
         }
-        CCTouchDispatcher::touches(touches, event, type);
+        return true;
     }
 };
 
 class $modify(MMPauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
-        FloatingLButton::get()->setPausedState(true);
+        if (auto b = FloatingLButton::get()) b->setPausedState(true);
     }
     void onResume(CCObject* sender) {
-        FloatingLButton::get()->setPausedState(false);
+        if (auto b = FloatingLButton::get()) b->setPausedState(false);
         PauseLayer::onResume(sender);
     }
     void onQuit(CCObject* sender) {
-        FloatingLButton::get()->setPausedState(false);
+        if (auto b = FloatingLButton::get()) b->setPausedState(false);
         PauseLayer::onQuit(sender);
     }
 };
@@ -368,7 +400,7 @@ class $modify(MMPlayLayer, PlayLayer) {
 
         mm::applySpeed(true);
         mm::applyHitboxes();
-        FloatingLButton::get()->setPausedState(false);
+        if (auto b = FloatingLButton::get()) b->setPausedState(false);
         return true;
     }
 
@@ -489,7 +521,7 @@ class $modify(MMPlayLayer, PlayLayer) {
     void onQuit() {
         mm::applySpeed(false);
         mm::tainted() = false;
-        FloatingLButton::get()->setPausedState(false);
+        if (auto b = FloatingLButton::get()) b->setPausedState(false);
         PlayLayer::onQuit();
     }
 };
