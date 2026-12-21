@@ -7,6 +7,7 @@
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/GameManager.hpp>
 #include <Geode/modify/GJGameLevel.hpp>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <deque>
@@ -28,6 +29,7 @@ void drawBtnRoundRect(CCDrawNode* n, CCPoint o, CCSize s, float r, ccColor4F fil
     r = std::clamp(r, 0.f, std::min(s.width, s.height) * 0.5f - 0.1f);
 
     std::vector<CCPoint> pts;
+    pts.reserve(44);
     auto pushUnique = [&](float x, float y) {
         CCPoint p = ccp(x, y);
         if (!pts.empty() && std::abs(pts.back().x - p.x) < 0.05f && std::abs(pts.back().y - p.y) < 0.05f) return;
@@ -40,7 +42,7 @@ void drawBtnRoundRect(CCDrawNode* n, CCPoint o, CCSize s, float r, ccColor4F fil
         pushUnique(o.x + s.width, o.y + s.height);
         pushUnique(o.x, o.y + s.height);
     } else {
-        constexpr int SEG = 8;
+        constexpr int SEG = 9;
         auto addCorner = [&](float cx, float cy, float startAngle) {
             for (int i = 0; i <= SEG; i++) {
                 float a = startAngle + (PI_F * 0.5f) * (static_cast<float>(i) / SEG);
@@ -60,10 +62,16 @@ void drawBtnRoundRect(CCDrawNode* n, CCPoint o, CCSize s, float r, ccColor4F fil
     }
 }
 
-// Плавающая кнопка "L". Это обычный слой, который живёт поверх всех сцен
-// (OverlayManager::get()->addChild), сам ловит касания через targeted-делегат и сам себя
-// обновляет/рисует. Хуки на CCDirector::drawScene (для рисования) и CCTouchDispatcher
-// (для касаний) больше не нужны.
+void drawBtnCircle(CCDrawNode* n, CCPoint c, float r, ccColor4F col, int segs = 20) {
+    std::vector<CCPoint> pts(segs);
+    for (int i = 0; i < segs; i++) {
+        float a = 2.f * PI_F * static_cast<float>(i) / static_cast<float>(segs);
+        pts[i] = ccp(c.x + r * std::cos(a), c.y + r * std::sin(a));
+    }
+    n->drawPolygon(pts.data(), segs, col, 0.f, {0.f, 0.f, 0.f, 0.f});
+}
+
+// Плавающая кнопка "L" — Material 3 Expressive FAB с пружинным морфингом формы.
 class FloatingLButton : public CCLayer {
     CCDrawNode* m_bg = nullptr;
     CCLabelBMFont* m_lbl = nullptr;
@@ -74,6 +82,9 @@ class FloatingLButton : public CCLayer {
     CCPoint m_targetPos;
     bool m_inPause = false;
 
+    mm::Spring m_scaleSpring;
+    mm::Spring m_radiusSpring;
+
     CCPoint toParentSpace(CCTouch* touch) {
         CCPoint loc = touch->getLocation();
         auto parent = this->getParent();
@@ -83,7 +94,6 @@ class FloatingLButton : public CCLayer {
 public:
     static FloatingLButton* s_instance;
 
-    // Может вернуть nullptr, пока кнопка ещё не создана (создаётся на первом кадре).
     static FloatingLButton* get() { return s_instance; }
 
     static void ensureCreated() {
@@ -122,15 +132,18 @@ public:
 
         this->ignoreAnchorPointForPosition(false);
         this->setAnchorPoint({0.5f, 0.5f});
-        this->setContentSize({38.f, 38.f});
+        this->setContentSize({40.f, 40.f});
         this->setPosition(m_targetPos);
+
+        m_scaleSpring.snap(1.f);
+        m_radiusSpring.snap(std::clamp(mm::state().btnRadius, 0.f, 18.f));
 
         m_bg = CCDrawNode::create();
         this->addChild(m_bg, 1);
 
         m_lbl = CCLabelBMFont::create("L", "bigFont.fnt");
         m_lbl->setScale(0.50f);
-        m_lbl->setPosition({19.f, 20.f});
+        m_lbl->setPosition({20.f, 21.f});
         this->addChild(m_lbl, 2);
 
         this->setTouchMode(kCCTouchesOneByOne);
@@ -139,8 +152,6 @@ public:
         return true;
     }
 
-    // Приоритет выше обычных меню (-128), но ниже попапов (FLAlertLayer, -500):
-    // пока открыт любой попап, он забирает касания первым.
     void registerWithTouchDispatcher() override {
         CCDirector::get()->getTouchDispatcher()->addTargetedDelegate(this, -129, true);
     }
@@ -166,26 +177,39 @@ public:
             return;
         }
 
-        // dt уже умножен на таймскейл планировщика — возвращаем реальное время кадра
         float const realDt = std::clamp(dt / mm::timeScale(), 0.001f, 0.05f);
+        auto const ms = mm::motion();
+
         CCPoint cur = this->getPosition();
         CCPoint next = ccp(
-            cur.x + (m_targetPos.x - cur.x) * std::min(1.f, realDt * 18.f),
-            cur.y + (m_targetPos.y - cur.y) * std::min(1.f, realDt * 18.f)
+            cur.x + (m_targetPos.x - cur.x) * std::min(1.f, realDt * 20.f),
+            cur.y + (m_targetPos.y - cur.y) * std::min(1.f, realDt * 20.f)
         );
         this->setPosition(next);
 
-        float a = std::clamp(mm::state().btnOpacity, 0.20f, 1.0f);
-        float rad = std::clamp(mm::state().btnRadius, 0.f, 17.5f);
-        float sc = std::clamp(mm::state().btnScale, 0.55f, 1.60f);
-        auto acc = mm::accent();
+        float const restRad = std::clamp(mm::state().btnRadius, 0.f, 18.f);
+        float const pressedRad = (restRad > 6.f) ? std::max(5.f, restRad * 0.56f) : std::min(12.f, restRad + 4.f);
+        m_radiusSpring.target = m_dragging ? pressedRad : restRad;
+        m_scaleSpring.target = m_dragging ? 0.90f : 1.0f;
+        m_radiusSpring.step(realDt, ms.fastSpatialStiffness, ms.fastSpatialDamping);
+        m_scaleSpring.step(realDt, ms.fastSpatialStiffness, ms.fastSpatialDamping);
+
+        float const a = std::clamp(mm::state().btnOpacity, 0.20f, 1.0f);
+        float const rad = std::clamp(m_radiusSpring.value, 0.f, 18.f);
+        float const baseSc = std::clamp(mm::state().btnScale, 0.55f, 1.60f);
+        auto const cs = mm::colors();
 
         m_bg->clear();
-        drawBtnRoundRect(m_bg, ccp(1.f, 1.f), CCSize(36.f, 36.f), rad,
-                         PM({12, 12, 18}, a), 1.2f, PM(acc, a));
+        // Мягкая тень M3 FAB (elevation level 3)
+        drawBtnRoundRect(m_bg, ccp(2.f, 0.5f), CCSize(36.f, 36.f), rad,
+                         PM({0, 0, 0}, 0.28f * a), 0.f, {0.f, 0.f, 0.f, 0.f});
+        // Основной тональный контейнер M3 Expressive FAB
+        drawBtnRoundRect(m_bg, ccp(2.f, 2.f), CCSize(36.f, 36.f), rad,
+                         PM(cs.primaryContainer, a), 1.15f, PM(cs.primary, 0.72f * a));
 
+        m_lbl->setColor(cs.onPrimaryContainer);
         m_lbl->setOpacity(static_cast<GLubyte>(255.f * a));
-        this->setScale(m_dragging ? sc * 0.88f : sc);
+        this->setScale(std::max(0.35f, baseSc * m_scaleSpring.value));
     }
 
     bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
@@ -193,7 +217,7 @@ public:
 
         CCPoint touchPos = this->toParentSpace(touch);
         CCPoint center = this->getPosition();
-        float halfHit = 22.f * std::clamp(mm::state().btnScale, 0.55f, 1.60f);
+        float halfHit = 23.f * std::clamp(mm::state().btnScale, 0.55f, 1.60f);
 
         if (std::abs(touchPos.x - center.x) > halfHit ||
             std::abs(touchPos.y - center.y) > halfHit) {
@@ -236,7 +260,6 @@ public:
         }
     }
 
-    // Отмена касания (системный жест, звонок и т.п.): сохраняем позицию, но меню НЕ открываем.
     void ccTouchCancelled(CCTouch*, CCEvent*) override {
         if (!m_dragging) return;
         m_dragging = false;
@@ -256,15 +279,11 @@ $on_mod(Loaded) {
 class $modify(MMLoonDirector, CCDirector) {
     void drawScene() {
         FloatingLButton::ensureCreated();
-        // Каждый кадр: скорость действует только пока открыт уровень, при любом выходе
-        // из него (в т.ч. не через PlayLayer::onQuit) множитель сам вернётся к 1.
         mm::applySpeed(PlayLayer::get() != nullptr);
         CCDirector::drawScene();
     }
 };
 
-// Игровые переменные (хитбоксы/No Shake) возвращаем в исходное состояние после старта игры,
-// если прошлый запуск завершился с включёнными функциями.
 class $modify(MMMenuLayer, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
@@ -463,7 +482,7 @@ class $modify(MMPlayLayer, PlayLayer) {
 
         std::string text;
         auto append = [&](std::string const& part) {
-            if (!text.empty()) text += "  |  ";
+            if (!text.empty()) text += "  •  ";
             text += part;
         };
 
@@ -474,34 +493,39 @@ class $modify(MMPlayLayer, PlayLayer) {
         if (mm::on(mm::F::OvAttempts)) append(fmt::format("Att {}", m_attempts));
         if (mm::on(mm::F::OvStatus)) {
             if (mm::safeActive()) append("SAFE");
-            else if (mm::cheating()) append("CHEAT");
+            else if (mm::cheating()) append("UNSAFE");
         }
         if (text.empty()) text = "Loon Client";
 
+        auto const cs = mm::colors();
         f->ovLabel->setString(text.c_str());
         float sc = mm::state().ovScale;
         f->ovLabel->setScale(sc);
         f->ovLabel->setOpacity(static_cast<GLubyte>(255.f * mm::state().ovOpacity));
-        f->ovLabel->setColor(mm::themeText());
+        f->ovLabel->setColor(cs.onSurface);
 
-        float tw = f->ovLabel->getContentSize().width * sc;
-        float th = 18.f * sc;
-        float padX = 8.f;
+        bool const showPill = mm::on(mm::F::OvBg);
+        float const dotSpace = showPill ? 12.f * sc : 0.f;
+        float const padX = 9.f * sc;
+        float const tw = f->ovLabel->getContentSize().width * sc;
+        float const th = 20.f * sc;
+        float const pillW = tw + padX * 2.f + dotSpace;
 
         auto ws = CCDirector::get()->getWinSize();
         int corner = mm::state().ovCorner;
-        float rx = (corner == 1 || corner == 3) ? (ws.width - tw - padX * 2.f - 8.f) : 8.f;
+        float rx = (corner == 1 || corner == 3) ? (ws.width - pillW - 8.f) : 8.f;
         float ry = (corner == 2 || corner == 3) ? 10.f : (ws.height - th - 10.f);
 
         f->ovRoot->setPosition({rx, ry});
-        f->ovLabel->setPosition({padX, th * 0.5f});
+        f->ovLabel->setPosition({padX + dotSpace, th * 0.5f});
 
         f->ovBg->clear();
-        if (mm::on(mm::F::OvBg)) {
-            float a = 0.75f * mm::state().ovOpacity;
-            auto acc = mm::accent();
-            drawBtnRoundRect(f->ovBg, ccp(0.f, 0.f), CCSize(tw + padX * 2.f, th), 5.f,
-                             PM({12, 12, 18}, a), 0.8f, PM(acc, a * 0.7f));
+        if (showPill) {
+            float a = std::clamp(0.92f * mm::state().ovOpacity, 0.20f, 0.98f);
+            drawBtnRoundRect(f->ovBg, ccp(0.f, 0.f), CCSize(pillW, th), th * 0.5f,
+                             PM(cs.surfaceContainerHigh, a), 0.9f, PM(cs.outlineVariant, a));
+            ccColor3B dotCol = mm::safeActive() ? cs.safe : (mm::cheating() ? cs.error : cs.primary);
+            drawBtnCircle(f->ovBg, ccp(padX + 3.5f * sc, th * 0.5f), 2.8f * sc, PM(dotCol, a), 16);
         }
     }
 

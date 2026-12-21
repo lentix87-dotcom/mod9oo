@@ -6,6 +6,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 #include "GifDecoder.hpp"
 #include "Settings.hpp"
@@ -16,6 +17,8 @@ class ModMenuPopup : public geode::Popup {
 protected:
     static constexpr int TAB_COUNT = 5;
 
+    enum class SubPage { None, Wallpaper, Overlay, Palette };
+
     struct Particle {
         CCPoint pos;
         CCPoint vel;
@@ -25,23 +28,37 @@ protected:
         float alpha;
     };
 
+    // Живой M3 Expressive переключатель с пружинной физикой (без перестройки всей вкладки)
+    struct SwitchWidget {
+        mm::F flag = mm::F::COUNT;
+        bool isRisky = false;
+        CCDrawNode* drawNode = nullptr;
+        CCLabelBMFont* titleLabel = nullptr;
+        mm::Spring posSpring;     // Spatial: ход бегунка 0..1 с лёгким отскоком
+        mm::Spring colorSpring;   // Effects: плавный цвет трека/текста без отскока
+        mm::Spring squishSpring;  // Spatial: морфинг ширины бегунка при переключении
+    };
+
+    // Живой M3 Expressive волнистый слайдер (LinearWavyProgressIndicator-style)
     struct SliderTrack {
         CCRect rect;
-        float minVal;
-        float maxVal;
+        float minVal = 0.f;
+        float maxVal = 1.f;
         std::function<float()> getter;
         std::function<void(float)> setter;
         CCDrawNode* drawNode = nullptr;
+        CCDrawNode* valPillDraw = nullptr;
         CCLabelBMFont* valLabel = nullptr;
         std::string title;
         std::string suffix;
         bool isInt = false;
+        mm::Spring activeSpring;  // Spatial: реакция волны и ручки при перетаскивании
+        float lastVal = -9999.f;
+        bool dirty = true;
     };
 
     enum class TouchMode { None, Slider, PaletteSV, PaletteHue };
 
-    // Фоновое декодирование GIF: поток пишет в result, popup забирает кадры в update()
-    // и создаёт из них текстуры (GL-вызовы допустимы только в главном потоке).
     struct GifJob {
         std::atomic<bool> done{false};
         std::atomic<bool> cancel{false};
@@ -50,21 +67,41 @@ protected:
     };
 
     int m_currentTab = 0;
-    bool m_hasSubSettings = false;
-    mm::F m_activeSubFeature = mm::F::COUNT;
+    SubPage m_subPage = SubPage::None;
+    float m_baseScale = 1.f;
+    float m_wavePhase = 0.f;
 
-    CCNode* m_screenBlurHost = nullptr;
-    std::vector<CCSprite*> m_blurPasses;
-    CCDrawNode* m_blurFrostOverlay = nullptr;
+    // Пружины окна, дока и суб-шита (Material 3 Expressive MotionScheme)
+    mm::Spring m_popupScale;
+    mm::Spring m_popupOffsetY;
+    mm::Spring m_dockX;
+    mm::Spring m_dockStretch;
+    mm::Spring m_contentSlideY;
+    mm::Spring m_subSheetY;
+    std::array<mm::Spring, TAB_COUNT> m_tabIconScale{};
 
+    CCDrawNode* m_scrimNode = nullptr;
     CCDrawNode* m_bgNode = nullptr;
-    CCDrawNode* m_glowNode = nullptr;
+    CCDrawNode* m_wallpaperScrim = nullptr;
     CCDrawNode* m_particleNode = nullptr;
+    CCDrawNode* m_dockBgNode = nullptr;
     CCDrawNode* m_tabSlider = nullptr;
     CCNode* m_contentHost = nullptr;
     CCNode* m_subPopupHost = nullptr;
     CCMenu* m_mainCardsMenu = nullptr;
 
+    // Верхняя панель (Top App Bar — обновляется на лету при смене темы/Safe-статуса)
+    CCDrawNode* m_topBarDraw = nullptr;
+    CCLabelBMFont* m_logoLbl = nullptr;
+    CCLabelBMFont* m_brandLbl = nullptr;
+    CCLabelBMFont* m_subtitleLbl = nullptr;
+    CCDrawNode* m_playerChipDraw = nullptr;
+    CCLabelBMFont* m_playerNameLbl = nullptr;
+    CCDrawNode* m_safePillDraw = nullptr;
+    CCLabelBMFont* m_safePillLbl = nullptr;
+    CCDrawNode* m_closeBtnDraw = nullptr;
+
+    // Обои / GIF
     CCClippingNode* m_wallpaperClip = nullptr;
     CCDrawNode* m_wallpaperStencil = nullptr;
     CCSprite* m_wallpaperSprite = nullptr;
@@ -77,20 +114,25 @@ protected:
     std::shared_ptr<GifJob> m_gifJob;
     size_t m_gifUploadIdx = 0;
 
+    // Живое превью FAB-кнопки L во вкладке Client
     CCNode* m_previewBtnRoot = nullptr;
     CCDrawNode* m_previewBtnBg = nullptr;
     CCLabelBMFont* m_previewBtnLbl = nullptr;
 
+    // Живое превью палитры и HSV-пикер
     bool m_hasPalette = false;
     CCRect m_svRect;
     CCRect m_hueRect;
     CCLayerColor* m_svBase = nullptr;
     CCDrawNode* m_svCursor = nullptr;
     CCDrawNode* m_hueCursor = nullptr;
+    CCDrawNode* m_palettePreviewDraw = nullptr;
+    CCLabelBMFont* m_palettePreviewLbl = nullptr;
 
     TouchMode m_touchMode = TouchMode::None;
     int m_activeSliderIdx = -1;
     std::vector<SliderTrack> m_sliders;
+    std::vector<SwitchWidget> m_switches;
 
     std::array<CCLabelBMFont*, TAB_COUNT> m_tabLabels{};
     std::array<CCSprite*, TAB_COUNT> m_tabIcons{};
@@ -99,9 +141,6 @@ protected:
     bool init() override;
     void onExit() override;
     void update(float dt) override;
-
-    void createScreenBlur();
-    void updateScreenBlurOpacity();
 
     void reloadCustomWallpaper();
     void startGifDecode(std::string const& path, int quality);
@@ -112,18 +151,27 @@ protected:
     void updateCustomWallpaper(float dt);
 
     void redrawFrame();
+    void redrawTopBar();
+    void redrawSafePill();
     void redrawTabSlider();
     void redrawLButtonPreview();
     void rebuildContent(bool animateTransition = false);
     void rebuildSubPopup(bool animateOpen = false);
     void initParticles();
 
-    void drawSectionBox(CCNode* parent, float x, float yTop, float w, int rowCount, char const* sectionTitle);
-    void addModuleRow(float x, float yRowTop, float w, mm::F flag, bool hasSubOptions, bool drawBottomLine);
+    void drawSectionBox(CCNode* parent, float x, float yTop, float w, float totalH, char const* sectionTitle);
+    void addModuleRow(float x, float yRowTop, float w, float rowH, mm::F flag, SubPage subPage, bool drawBottomLine);
+    void redrawSwitchWidget(SwitchWidget& sw);
+
     void addSliderControl(CCNode* host, float x, float y, float w, char const* title, char const* suffix,
                           float minV, float maxV, bool isInt,
                           std::function<float()> getter, std::function<void(float)> setter);
     void refreshSliderVisual(SliderTrack& sl);
+
+    void addSegmentedRow(CCNode* host, CCMenu* menu, float x, float yCenter, float totalW, float h,
+                         std::vector<std::string> const& labels, int selectedIdx,
+                         SEL_MenuHandler handler, bool highlightRisky = false, int normalIdx = -1);
+
     void buildVisualPalette(CCNode* host, float x, float y);
     void refreshPaletteVisual();
 
@@ -136,12 +184,14 @@ protected:
 
     void onTab(CCObject* sender);
     void onToggle(CCObject* sender);
-    void onOpenSub(CCObject* sender);
+    void onOpenSubPage(CCObject* sender);
     void onCloseSub(CCObject* sender);
     void onModInfo(CCObject* sender);
     void onClosePopup(CCObject* sender);
 
     void onSpeedPill(CCObject* sender);
+    void onTpsPreset(CCObject* sender);
+    void onMotionSchemeSelect(CCObject* sender);
     void onParticleSelect(CCObject* sender);
     void onThemeSelect(CCObject* sender);
     void onOvCornerSelect(CCObject* sender);
