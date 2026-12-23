@@ -17,7 +17,7 @@ class ModMenuPopup : public geode::Popup {
 protected:
     static constexpr int TAB_COUNT = 5;
 
-    enum class SubPage { None, Wallpaper, Overlay, Palette };
+    enum class SubPage { None, Wallpaper, Overlay, Palette, Stretch, Logs };
 
     struct Particle {
         CCPoint pos;
@@ -28,18 +28,18 @@ protected:
         float alpha;
     };
 
-    // Живой M3 Expressive переключатель с пружинной физикой (без перестройки всей вкладки)
+    // Живой переключатель с пружинной физикой
     struct SwitchWidget {
         mm::F flag = mm::F::COUNT;
         bool isRisky = false;
         CCDrawNode* drawNode = nullptr;
         CCLabelBMFont* titleLabel = nullptr;
-        mm::Spring posSpring;     // Spatial: ход бегунка 0..1 с лёгким отскоком
-        mm::Spring colorSpring;   // Effects: плавный цвет трека/текста без отскока
-        mm::Spring squishSpring;  // Spatial: морфинг ширины бегунка при переключении
+        mm::Spring posSpring;     // Ход бегунка 0..1 с пружиной
+        mm::Spring colorSpring;   // Плавный цвет трека/текста без отскока
+        mm::Spring squishSpring;  // Морфинг ширины бегунка при переключении
     };
 
-    // Живой M3 Expressive волнистый слайдер (LinearWavyProgressIndicator-style)
+    // Плавный слайдер с непрерывной пружинной интерполяцией значения и ручки
     struct SliderTrack {
         CCRect rect;
         float minVal = 0.f;
@@ -52,8 +52,10 @@ protected:
         std::string title;
         std::string suffix;
         bool isInt = false;
-        mm::Spring activeSpring;  // Spatial: реакция волны и ручки при перетаскивании
-        float lastVal = -9999.f;
+        mm::Spring displaySpring; // Непрерывное анимированное значение ползунка (без рывков)
+        mm::Spring activeSpring;  // Реакция волны и ручки при перетаскивании
+        float lastAppliedVal = -99999.f;
+        float lastLabelVal = -99999.f;
         bool dirty = true;
     };
 
@@ -63,6 +65,7 @@ protected:
         std::atomic<bool> done{false};
         std::atomic<bool> cancel{false};
         bool ok = false;
+        std::string error;
         gif::Result result;
     };
 
@@ -71,7 +74,7 @@ protected:
     float m_baseScale = 1.f;
     float m_wavePhase = 0.f;
 
-    // Пружины окна, дока и суб-шита (Material 3 Expressive MotionScheme)
+    // Пружины окна, дока и суб-шита
     mm::Spring m_popupScale;
     mm::Spring m_popupOffsetY;
     mm::Spring m_dockX;
@@ -86,17 +89,24 @@ protected:
     CCDrawNode* m_particleNode = nullptr;
     CCDrawNode* m_dockBgNode = nullptr;
     CCDrawNode* m_tabSlider = nullptr;
+
+    // Постоянные контейнеры и меню (создаются 1 раз в init() для стабильного приоритета касаний на iOS)
     CCNode* m_contentHost = nullptr;
-    CCNode* m_subPopupHost = nullptr;
+    CCNode* m_contentVisuals = nullptr;
     CCMenu* m_mainCardsMenu = nullptr;
 
-    // Верхняя панель (Top App Bar — обновляется на лету при смене темы/Safe-статуса)
+    CCNode* m_subPopupHost = nullptr;
+    CCNode* m_subVisuals = nullptr;
+    CCMenu* m_subMenu = nullptr;
+
+    // Верхняя панель (только название клиента — без лишних подписей)
     CCDrawNode* m_topBarDraw = nullptr;
     CCLabelBMFont* m_logoLbl = nullptr;
     CCLabelBMFont* m_brandLbl = nullptr;
-    CCLabelBMFont* m_subtitleLbl = nullptr;
     CCDrawNode* m_playerChipDraw = nullptr;
     CCLabelBMFont* m_playerNameLbl = nullptr;
+    CCDrawNode* m_logsBtnDraw = nullptr;
+    CCLabelBMFont* m_logsBtnLbl = nullptr;
     CCDrawNode* m_safePillDraw = nullptr;
     CCLabelBMFont* m_safePillLbl = nullptr;
     CCDrawNode* m_closeBtnDraw = nullptr;
@@ -113,11 +123,20 @@ protected:
     int m_loadedGifQuality = -1;
     std::shared_ptr<GifJob> m_gifJob;
     size_t m_gifUploadIdx = 0;
+    std::string m_wallpaperStatus;
+    CCLabelBMFont* m_wallpaperStatusLbl = nullptr;
+    std::string m_logsStatus;
+    CCLabelBMFont* m_logsStatusLbl = nullptr;
+    uint64_t m_lastRenderedLogVer = 0;
 
-    // Живое превью FAB-кнопки L во вкладке Client
+    // Живое превью кнопки меню во вкладке Client
     CCNode* m_previewBtnRoot = nullptr;
     CCDrawNode* m_previewBtnBg = nullptr;
     CCLabelBMFont* m_previewBtnLbl = nullptr;
+
+    // Живое превью Stretch Screen
+    CCDrawNode* m_stretchPreviewDraw = nullptr;
+    CCLabelBMFont* m_stretchPreviewLbl = nullptr;
 
     // Живое превью палитры и HSV-пикер
     bool m_hasPalette = false;
@@ -150,11 +169,15 @@ protected:
     void updateWallpaperClipMask();
     void updateCustomWallpaper(float dt);
 
+    void syncMainLayerTransform();
+    void commitAllSliders();
+
     void redrawFrame();
     void redrawTopBar();
     void redrawSafePill();
     void redrawTabSlider();
-    void redrawLButtonPreview();
+    void redrawMenuButtonPreview();
+    void redrawStretchPreview();
     void rebuildContent(bool animateTransition = false);
     void rebuildSubPopup(bool animateOpen = false);
     void initParticles();
@@ -170,7 +193,8 @@ protected:
 
     void addSegmentedRow(CCNode* host, CCMenu* menu, float x, float yCenter, float totalW, float h,
                          std::vector<std::string> const& labels, int selectedIdx,
-                         SEL_MenuHandler handler, bool highlightRisky = false, int normalIdx = -1);
+                         SEL_MenuHandler handler, bool highlightRisky = false, int normalIdx = -1,
+                         float fontScaleOverride = 0.f);
 
     void buildVisualPalette(CCNode* host, float x, float y);
     void refreshPaletteVisual();
@@ -191,14 +215,20 @@ protected:
 
     void onSpeedPill(CCObject* sender);
     void onTpsPreset(CCObject* sender);
-    void onMotionSchemeSelect(CCObject* sender);
+    void onDesignStyleSelect(CCObject* sender);
+    void onStretchPreset(CCObject* sender);
+    void onStretchReset(CCObject* sender);
     void onParticleSelect(CCObject* sender);
     void onThemeSelect(CCObject* sender);
     void onOvCornerSelect(CCObject* sender);
     void onColorSlotSelect(CCObject* sender);
     void onGifQualitySelect(CCObject* sender);
+    void updateWallpaperStatusLabel();
     void onImportWallpaper(CCObject* sender);
     void onClearWallpaper(CCObject* sender);
+    void onCopyLogs(CCObject* sender);
+    void onSaveLogs(CCObject* sender);
+    void onClearLogs(CCObject* sender);
 
 public:
     static ModMenuPopup* create();

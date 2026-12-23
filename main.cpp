@@ -71,8 +71,8 @@ void drawBtnCircle(CCDrawNode* n, CCPoint c, float r, ccColor4F col, int segs = 
     n->drawPolygon(pts.data(), segs, col, 0.f, {0.f, 0.f, 0.f, 0.f});
 }
 
-// Плавающая кнопка "L" — Material 3 Expressive FAB с пружинным морфингом формы.
-class FloatingLButton : public CCLayer {
+// Плавающая кнопка "N" — FAB Nightmare Client с пружинным морфингом формы.
+class FloatingNightmareButton : public CCLayer {
     CCDrawNode* m_bg = nullptr;
     CCLabelBMFont* m_lbl = nullptr;
     bool m_dragging = false;
@@ -92,16 +92,16 @@ class FloatingLButton : public CCLayer {
     }
 
 public:
-    static FloatingLButton* s_instance;
+    static FloatingNightmareButton* s_instance;
 
-    static FloatingLButton* get() { return s_instance; }
+    static FloatingNightmareButton* get() { return s_instance; }
 
     static void ensureCreated() {
         if (s_instance) return;
         auto scene = CCDirector::get()->getRunningScene();
         if (!scene) return;
 
-        auto btn = new FloatingLButton();
+        auto btn = new FloatingNightmareButton();
         if (!btn->init()) {
             delete btn;
             return;
@@ -141,7 +141,7 @@ public:
         m_bg = CCDrawNode::create();
         this->addChild(m_bg, 1);
 
-        m_lbl = CCLabelBMFont::create("L", "bigFont.fnt");
+        m_lbl = CCLabelBMFont::create("N", "bigFont.fnt");
         m_lbl->setScale(0.50f);
         m_lbl->setPosition({20.f, 21.f});
         this->addChild(m_lbl, 2);
@@ -179,6 +179,7 @@ public:
 
         float const realDt = std::clamp(dt / mm::timeScale(), 0.001f, 0.05f);
         auto const ms = mm::motion();
+        auto const sm = mm::styleMetrics();
 
         CCPoint cur = this->getPosition();
         CCPoint next = ccp(
@@ -187,10 +188,11 @@ public:
         );
         this->setPosition(next);
 
-        float const restRad = std::clamp(mm::state().btnRadius, 0.f, 18.f);
-        float const pressedRad = (restRad > 6.f) ? std::max(5.f, restRad * 0.56f) : std::min(12.f, restRad + 4.f);
+        float const styleRadOffset = (mm::state().designStyle == 2) ? -6.f : (mm::state().designStyle == 0 ? 2.f : 0.f);
+        float const restRad = std::clamp(mm::state().btnRadius + styleRadOffset, 3.f, 18.f);
+        float const pressedRad = (restRad > 6.f) ? std::max(4.f, restRad * 0.56f) : std::min(12.f, restRad + 3.f);
         m_radiusSpring.target = m_dragging ? pressedRad : restRad;
-        m_scaleSpring.target = m_dragging ? 0.90f : 1.0f;
+        m_scaleSpring.target = m_dragging ? sm.pressDip : 1.0f;
         m_radiusSpring.step(realDt, ms.fastSpatialStiffness, ms.fastSpatialDamping);
         m_scaleSpring.step(realDt, ms.fastSpatialStiffness, ms.fastSpatialDamping);
 
@@ -200,12 +202,10 @@ public:
         auto const cs = mm::colors();
 
         m_bg->clear();
-        // Мягкая тень M3 FAB (elevation level 3)
         drawBtnRoundRect(m_bg, ccp(2.f, 0.5f), CCSize(36.f, 36.f), rad,
                          PM({0, 0, 0}, 0.28f * a), 0.f, {0.f, 0.f, 0.f, 0.f});
-        // Основной тональный контейнер M3 Expressive FAB
         drawBtnRoundRect(m_bg, ccp(2.f, 2.f), CCSize(36.f, 36.f), rad,
-                         PM(cs.primaryContainer, a), 1.15f, PM(cs.primary, 0.72f * a));
+                         PM(cs.primaryContainer, a), 1.15f, PM(cs.primary, 0.78f * a));
 
         m_lbl->setColor(cs.onPrimaryContainer);
         m_lbl->setOpacity(static_cast<GLubyte>(255.f * a));
@@ -267,19 +267,28 @@ public:
     }
 };
 
-FloatingLButton* FloatingLButton::s_instance = nullptr;
+FloatingNightmareButton* FloatingNightmareButton::s_instance = nullptr;
 std::deque<std::chrono::steady_clock::time_point> g_clicks;
 
 } // namespace
 
 $on_mod(Loaded) {
     mm::load();
+    mm::logInfo(fmt::format(
+        "Loaded v2.3.0 | Style: {} | Stretch: {} ({:.2f}x/{:.2f}y) | Wallpaper: {}",
+        mm::designStyleName(mm::state().designStyle),
+        mm::on(mm::F::StretchScreen) ? "ON" : "OFF",
+        mm::state().stretchX,
+        mm::state().stretchY,
+        mm::state().customBgPath.empty() ? "none" : mm::state().customBgPath
+    ));
 }
 
-class $modify(MMLoonDirector, CCDirector) {
+class $modify(MMNightmareDirector, CCDirector) {
     void drawScene() {
-        FloatingLButton::ensureCreated();
+        FloatingNightmareButton::ensureCreated();
         mm::applySpeed(PlayLayer::get() != nullptr);
+        mm::applyStretchScreen(this->getRunningScene());
         CCDirector::drawScene();
     }
 };
@@ -299,14 +308,14 @@ class $modify(MMMenuLayer, MenuLayer) {
 class $modify(MMPauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
-        if (auto b = FloatingLButton::get()) b->setPausedState(true);
+        if (auto b = FloatingNightmareButton::get()) b->setPausedState(true);
     }
     void onResume(CCObject* sender) {
-        if (auto b = FloatingLButton::get()) b->setPausedState(false);
+        if (auto b = FloatingNightmareButton::get()) b->setPausedState(false);
         PauseLayer::onResume(sender);
     }
     void onQuit(CCObject* sender) {
-        if (auto b = FloatingLButton::get()) b->setPausedState(false);
+        if (auto b = FloatingNightmareButton::get()) b->setPausedState(false);
         PauseLayer::onQuit(sender);
     }
 };
@@ -422,7 +431,7 @@ class $modify(MMPlayLayer, PlayLayer) {
 
         mm::applySpeed(true);
         mm::applyHitboxes();
-        if (auto b = FloatingLButton::get()) b->setPausedState(false);
+        if (auto b = FloatingNightmareButton::get()) b->setPausedState(false);
         return true;
     }
 
@@ -495,9 +504,10 @@ class $modify(MMPlayLayer, PlayLayer) {
             if (mm::safeActive()) append("SAFE");
             else if (mm::cheating()) append("UNSAFE");
         }
-        if (text.empty()) text = "Loon Client";
+        if (text.empty()) text = "Nightmare Client";
 
         auto const cs = mm::colors();
+        auto const sm = mm::styleMetrics();
         f->ovLabel->setString(text.c_str());
         float sc = mm::state().ovScale;
         f->ovLabel->setScale(sc);
@@ -511,10 +521,23 @@ class $modify(MMPlayLayer, PlayLayer) {
         float const th = 20.f * sc;
         float const pillW = tw + padX * 2.f + dotSpace;
 
+        // Компенсируем Stretch Screen для Overlay HUD, чтобы текст оставался ровным и внутри экрана
+        float const sx = mm::activeStretchX();
+        float const sy = mm::activeStretchY();
+        float const invSx = 1.f / sx;
+        float const invSy = 1.f / sy;
+        f->ovRoot->setScaleX(invSx);
+        f->ovRoot->setScaleY(invSy);
+
         auto ws = CCDirector::get()->getWinSize();
+        float const visMinX = std::max(0.f, ws.width * 0.5f * (1.f - invSx));
+        float const visMaxX = std::min(ws.width, ws.width * 0.5f * (1.f + invSx));
+        float const visMinY = std::max(0.f, ws.height * 0.5f * (1.f - invSy));
+        float const visMaxY = std::min(ws.height, ws.height * 0.5f * (1.f + invSy));
+
         int corner = mm::state().ovCorner;
-        float rx = (corner == 1 || corner == 3) ? (ws.width - pillW - 8.f) : 8.f;
-        float ry = (corner == 2 || corner == 3) ? 10.f : (ws.height - th - 10.f);
+        float rx = (corner == 1 || corner == 3) ? (visMaxX - (pillW + 8.f) * invSx) : (visMinX + 8.f * invSx);
+        float ry = (corner == 2 || corner == 3) ? (visMinY + 10.f * invSy) : (visMaxY - (th + 10.f) * invSy);
 
         f->ovRoot->setPosition({rx, ry});
         f->ovLabel->setPosition({padX + dotSpace, th * 0.5f});
@@ -522,8 +545,9 @@ class $modify(MMPlayLayer, PlayLayer) {
         f->ovBg->clear();
         if (showPill) {
             float a = std::clamp(0.92f * mm::state().ovOpacity, 0.20f, 0.98f);
-            drawBtnRoundRect(f->ovBg, ccp(0.f, 0.f), CCSize(pillW, th), th * 0.5f,
-                             PM(cs.surfaceContainerHigh, a), 0.9f, PM(cs.outlineVariant, a));
+            float pillRad = th * sm.pillActiveRad;
+            drawBtnRoundRect(f->ovBg, ccp(0.f, 0.f), CCSize(pillW, th), pillRad,
+                             PM(cs.surfaceContainerHigh, a), sm.borderW, PM(cs.outlineVariant, a));
             ccColor3B dotCol = mm::safeActive() ? cs.safe : (mm::cheating() ? cs.error : cs.primary);
             drawBtnCircle(f->ovBg, ccp(padX + 3.5f * sc, th * 0.5f), 2.8f * sc, PM(dotCol, a), 16);
         }
@@ -548,7 +572,7 @@ class $modify(MMPlayLayer, PlayLayer) {
     void onQuit() {
         mm::applySpeed(false);
         mm::tainted() = false;
-        if (auto b = FloatingLButton::get()) b->setPausedState(false);
+        if (auto b = FloatingNightmareButton::get()) b->setPausedState(false);
         PlayLayer::onQuit();
     }
 };

@@ -1,12 +1,13 @@
 #pragma once
 // Самодостаточный декодер GIF без зависимостей от cocos2d/Geode.
 // Умеет: disposal methods (0-3), прозрачность, interlace, локальные палитры,
-// даунскейл с округлением вверх, лимит памяти по бюджету и пропуск кадров
-// (с суммированием задержек), отмену из другого потока.
+// даунскейл по ширине и высоте, лимит памяти по бюджету и пропуск кадров
+// (с суммированием задержек), пропуск 0x00-паддинга, отмену из другого потока.
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace gif {
@@ -28,7 +29,6 @@ inline int rd16(uint8_t const* p) {
     return static_cast<int>(p[0]) | (static_cast<int>(p[1]) << 8);
 }
 
-// Пропускает цепочку sub-block'ов до терминатора (0). false — данные оборваны.
 inline bool skipSubBlocks(std::vector<uint8_t> const& d, size_t& pos) {
     while (pos < d.size()) {
         size_t len = d[pos++];
@@ -42,11 +42,11 @@ inline bool skipSubBlocks(std::vector<uint8_t> const& d, size_t& pos) {
     return false;
 }
 
-// Быстрый проход по блокам: считает кадры, не распаковывая LZW.
 inline size_t countFrames(std::vector<uint8_t> const& d, size_t pos) {
     size_t count = 0;
     while (pos < d.size()) {
         uint8_t b = d[pos++];
+        if (b == 0x00) continue; // нулевой паддинг у некоторых кодеров
         if (b == 0x3B) break;
         if (b == 0x21) {
             if (pos >= d.size()) break;
@@ -68,7 +68,6 @@ inline size_t countFrames(std::vector<uint8_t> const& d, size_t pos) {
     return count;
 }
 
-// Классический LZW-декодер GIF. out заранее имеет размер npix и заполнен нулями.
 inline void lzwDecode(int minCode, std::vector<uint8_t> const& data, size_t npix, std::vector<uint8_t>& out) {
     int const clearCode = 1 << minCode;
     int const eoiCode = clearCode + 1;
@@ -113,7 +112,7 @@ inline void lzwDecode(int minCode, std::vector<uint8_t> const& data, size_t npix
         if (code == eoiCode) break;
 
         if (old == -1) {
-            if (code >= clearCode) break; // невалидный первый код
+            if (code >= clearCode) break;
             first = suffix[code];
             out[n++] = first;
             old = code;
@@ -123,7 +122,7 @@ inline void lzwDecode(int minCode, std::vector<uint8_t> const& data, size_t npix
         int in = code;
         int sp = 0;
         if (code >= next) {
-            if (code > next) break; // повреждённые данные
+            if (code > next) break;
             stack[sp++] = first;
             code = old;
         }
@@ -161,43 +160,48 @@ inline std::vector<int> interlaceRows(int h) {
 
 } // namespace detail
 
-// Декодирует GIF в набор RGBA-кадров (композиция по disposal уже выполнена).
-//   maxTargetW — максимальная ширина выходного кадра (даунскейл кратный, с округлением вверх)
-//   byteBudget — максимум памяти под все выходные кадры; при превышении часть кадров
-//                пропускается, а их задержки добавляются к предыдущему сохранённому кадру
-//   cancel     — если выставить true из другого потока, декодирование прервётся (вернёт false)
-inline bool decode(std::vector<uint8_t> const& d, int maxTargetW, size_t byteBudget, Result& out,
-                   std::atomic<bool> const* cancel = nullptr) {
+inline bool decode(std::vector<uint8_t> const& d, int maxTargetDim, size_t byteBudget, Result& out,
+                   std::atomic<bool> const* cancel = nullptr, std::string* outError = nullptr) {
     using namespace detail;
     out = Result{};
 
-    if (d.size() < 14 || d[0] != 'G' || d[1] != 'I' || d[2] != 'F') return false;
-    if (maxTargetW < 1) maxTargetW = 1;
+    auto fail = [&](char const* msg) {
+        if (outError) *outError = msg;
+        return false;
+    };
+
+    if (d.size() < 14 || d[0] != 'G' || d[1] != 'I' || d[2] != 'F') {
+        return fail("Not a valid GIF header");
+    }
+    if (maxTargetDim < 1) maxTargetDim = 1;
 
     int const cw = rd16(&d[6]);
     int const ch = rd16(&d[8]);
-    if (cw <= 0 || ch <= 0) return false;
-    if (static_cast<uint64_t>(cw) * static_cast<uint64_t>(ch) > 8500000ull) return false;
+    if (cw <= 0 || ch <= 0) return fail("Invalid GIF dimensions");
+    if (static_cast<uint64_t>(cw) * static_cast<uint64_t>(ch) > 12000000ull) {
+        return fail("GIF resolution is too large");
+    }
 
     uint8_t const packed = d[10];
     size_t pos = 13;
     std::vector<uint8_t> gct;
     if (packed & 0x80) {
         size_t n = static_cast<size_t>(3) << ((packed & 7) + 1);
-        if (pos + n > d.size()) return false;
+        if (pos + n > d.size()) return fail("Truncated GIF global color table");
         gct.assign(d.begin() + static_cast<std::ptrdiff_t>(pos), d.begin() + static_cast<std::ptrdiff_t>(pos + n));
         pos += n;
     }
 
-    int const ds = std::max(1, (cw + maxTargetW - 1) / maxTargetW);
+    int const maxDim = std::max(cw, ch);
+    int const ds = std::max(1, (maxDim + maxTargetDim - 1) / maxTargetDim);
     int const ow = std::max(1, (cw + ds - 1) / ds);
     int const oh = std::max(1, (ch + ds - 1) / ds);
 
     size_t const total = countFrames(d, pos);
-    if (total == 0) return false;
+    if (total == 0) return fail("No image frames found in GIF");
 
     size_t const frameBytes = static_cast<size_t>(ow) * static_cast<size_t>(oh) * 4;
-    size_t const maxKeep = std::clamp<size_t>(byteBudget / std::max<size_t>(frameBytes, 1), 1, 60);
+    size_t const maxKeep = std::clamp<size_t>(byteBudget / std::max<size_t>(frameBytes, 1), 1, 72);
     size_t const keepEvery = std::max<size_t>(1, (total + maxKeep - 1) / maxKeep);
 
     std::vector<uint8_t> canvas(static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4, 0);
@@ -211,9 +215,10 @@ inline bool decode(std::vector<uint8_t> const& d, int maxTargetW, size_t byteBud
     size_t index = 0;
 
     while (pos < d.size()) {
-        if (cancel && cancel->load(std::memory_order_relaxed)) return false;
+        if (cancel && cancel->load(std::memory_order_relaxed)) return fail("Cancelled");
 
         uint8_t const b = d[pos++];
+        if (b == 0x00) continue;
         if (b == 0x3B) break;
 
         if (b == 0x21) {
@@ -224,14 +229,13 @@ inline bool decode(std::vector<uint8_t> const& d, int maxTargetW, size_t byteBud
                 disposal = (gp >> 2) & 7;
                 int cs = rd16(&d[pos + 2]);
                 trans = (gp & 1) ? static_cast<int>(d[pos + 4]) : -1;
-                delay = static_cast<float>(cs <= 1 ? 10 : cs) / 100.f; // как в браузерах
+                delay = static_cast<float>(cs <= 1 ? 10 : cs) / 100.f;
             }
             if (!skipSubBlocks(d, pos)) break;
             continue;
         }
         if (b != 0x2C) break;
 
-        // ---- Image Descriptor ----
         if (pos + 9 > d.size()) break;
         int const left = rd16(&d[pos]);
         int const top = rd16(&d[pos + 2]);
@@ -299,7 +303,6 @@ inline bool decode(std::vector<uint8_t> const& d, int maxTargetW, size_t byteBud
             }
         }
 
-        // ---- Снимок кадра ----
         if (index % keepEvery == 0) {
             Frame f;
             f.delay = delay;
@@ -322,7 +325,6 @@ inline bool decode(std::vector<uint8_t> const& d, int maxTargetW, size_t byteBud
         }
         ++index;
 
-        // ---- Disposal (применяется после показа кадра) ----
         if (disposal == 2 && sane) {
             for (int y = std::max(0, top); y < std::min(ch, top + h); y++) {
                 for (int x = std::max(0, left); x < std::min(cw, left + w); x++) {
@@ -334,7 +336,6 @@ inline bool decode(std::vector<uint8_t> const& d, int maxTargetW, size_t byteBud
             canvas = prevCanvas;
         }
 
-        // GCE действует только на следующий кадр
         disposal = 0;
         trans = -1;
         delay = 0.1f;
@@ -342,7 +343,8 @@ inline bool decode(std::vector<uint8_t> const& d, int maxTargetW, size_t byteBud
 
     out.width = ow;
     out.height = oh;
-    return !out.frames.empty();
+    if (out.frames.empty()) return fail("Decoded 0 frames");
+    return true;
 }
 
 } // namespace gif
