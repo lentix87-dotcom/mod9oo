@@ -6,18 +6,8 @@ on:
 
 jobs:
   build:
-    name: ${{ matrix.config.name }}
-    runs-on: ${{ matrix.config.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        config:
-          - name: iOS
-            os: macos-15
-            target: iOS
-          - name: Android64
-            os: ubuntu-latest
-            target: Android64
+    name: iOS
+    runs-on: macos-14
 
     steps:
       - name: Checkout repository
@@ -27,11 +17,11 @@ jobs:
         id: build
         uses: geode-sdk/build-geode-mod@main
         with:
-          target: ${{ matrix.config.target }}
+          target: iOS
 
       - name: Upload .geode artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NightmareClient-${{ matrix.config.name }}
+          name: NightmareClient-iOS
           path: build/**/*.geode
           if-no-files-found: error
